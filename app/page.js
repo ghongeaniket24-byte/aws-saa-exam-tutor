@@ -1,8 +1,10 @@
 "use client";
 import { createContext, Fragment, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
-import { DOMAINS, FLASHCARDS, QUIZ, RESOURCES, CHEAT_SHEETS, EXAM_CHECKLIST } from "../lib/content.js";
+import { DOMAINS, FLASHCARDS, RESOURCES, CHEAT_SHEETS, EXAM_CHECKLIST } from "../lib/content.js";
 import { GLOSSARY, GLOSSARY_GROUPS, GLOSSARY_BY_TERM, hasExpansion, isTypeable, matchLabel } from "../lib/glossary.js";
-import { TOPIC_RESOURCES, topicForTask, CARD_TOPICS, QUIZ_TOPICS } from "../lib/resources.js";
+import { TOPIC_RESOURCES, topicForTask, CARD_TOPICS } from "../lib/resources.js";
+import { QUESTION_BANK, QUESTION_BY_ID, LEVELS, EXAM_MINUTES, EXAM_PASS_MARK, levelQuestions, scaledEstimate } from "../lib/quizbank.js";
+import { SCENARIOS, GUIDED_LABS, SCENARIO_BY_ID, GUIDED_BY_ID, scenarioTotal } from "../lib/labs.js";
 
 const domainName = (id) => DOMAINS.find((d) => d.id === id)?.name.replace("Design ", "").replace(" Architectures", "") || id;
 
@@ -204,6 +206,7 @@ export default function Page() {
     ["flashcards", "Flashcards", "🃏"],
     ["arcade", "Arcade", "🎮"],
     ["quiz", "Quiz", "❓"],
+    ["labs", "Labs", "🧪"],
     ["resources", "Resources", "📚"],
     ["cheats", "Cheat Sheets", "📋"],
     ["glossary", "Glossary", "📖"],
@@ -253,6 +256,7 @@ export default function Page() {
           {tab === "flashcards" && <Flashcards state={state} setState={setState} go={setTab} />}
           {tab === "arcade" && <Arcade state={state} setState={setState} />}
           {tab === "quiz" && <Quiz state={state} setState={setState} go={setTab} />}
+          {tab === "labs" && <Labs state={state} setState={setState} />}
           {tab === "resources" && <Resources />}
           {tab === "cheats" && <Cheats go={setTab} />}
           {tab === "glossary" && <Glossary />}
@@ -343,6 +347,7 @@ function Dashboard({ state, go }) {
         <div className="stat"><b>{done}/{tasks.length}</b><span>plan tasks complete</span></div>
         <div className="stat"><b>{known}/{40 + (state.customCards?.length || 0)}</b><span>flashcards mastered</span></div>
         <div className="stat"><b>{best !== null ? `${best}%` : "—"}</b><span>best quiz score</span></div>
+        <div className="stat"><b>{Object.keys(state.labs?.scenarios || {}).length + Object.values(state.labs?.guided || {}).filter((g) => g.done).length}/{SCENARIOS.length + GUIDED_LABS.length}</b><span>labs completed</span></div>
       </div>
       {tasks.length > 0 && <div className="card"><div className="bar"><i style={{ width: `${tasks.length ? (done / tasks.length) * 100 : 0}%` }} /></div>
         <p className="sub">{Math.round(tasks.reduce((a, t) => a + t.minutes, 0) / 60 * 10) / 10} total study hours planned · {plan?.mode} mode · {plan?.hoursPerDay} hrs/day</p></div>}
@@ -359,7 +364,7 @@ function Dashboard({ state, go }) {
         ))}
         {!today.length && !upcoming.length && plan && <p className="sub">Nothing scheduled — check the Study Plan tab.</p>}
         <p className="sub">New to the acronyms? Tap or hover any underlined term for its full form and a plain-English definition, or open the Glossary tab.</p>
-        <p><button onClick={() => go("plan")}>Open study plan</button> <button onClick={() => go("flashcards")}>Review flashcards</button> <button onClick={() => go("quiz")}>Take the quiz</button></p>
+        <p><button onClick={() => go("plan")}>Open study plan</button> <button onClick={() => go("flashcards")}>Review flashcards</button> <button onClick={() => go("quiz")}>Take the quiz</button> <button onClick={() => go("labs")}>🧪 Try a lab</button></p>
       </div>
       <div className="card"><h3>Domain weights</h3>
         {DOMAINS.map((d) => <div key={d.id} style={{ margin: "10px 0" }}>
@@ -497,48 +502,244 @@ function Flashcards({ state, setState, go }) {
 }
 
 function Quiz({ state, setState, go }) {
+  const PAGE = 10;
+  const [view, setView] = useState("levels"); // levels | taking | result
+  const [level, setLevel] = useState(null);
+  const [questions, setQuestions] = useState([]);
   const [answers, setAnswers] = useState({});
+  const [flags, setFlags] = useState({});
+  const [page, setPage] = useState(0);
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
-  const submit = async () => {
+  const [secondsLeft, setSecondsLeft] = useState(null);
+  const startedRef = useRef(null);
+  const saveTimer = useRef(null);
+  const attempts = state.quizAttempts || [];
+  const progress = state.quizProgress || {};
+
+  const bestFor = (id) => {
+    const mine = attempts.filter((a) => a.level === id);
+    return mine.length ? Math.max(...mine.map((a) => Math.round((a.score / a.total) * 100))) : null;
+  };
+  const suggested = (() => {
+    for (let i = 0; i < LEVELS.length; i++) {
+      const b = bestFor(LEVELS[i].id);
+      if (b === null || b < 80) return LEVELS[i].id;
+    }
+    return "exam";
+  })();
+
+  const saveProgress = useCallback((lvl, ans, qs, startedAt) => {
+    clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => {
+      api("saveQuizProgress", {
+        level: lvl, answers: ans,
+        questionIds: lvl === "exam" ? qs.map((q) => q.id) : undefined,
+        startedAt: startedAt || undefined,
+      }).then((d) => setState((s) => ({ ...s, quizProgress: d.quizProgress }))).catch(() => {});
+    }, 700);
+  }, [setState]);
+
+  const start = (lvl) => {
+    const saved = progress[lvl];
+    let qs = levelQuestions(lvl);
+    let ans = {};
+    let startedAt = null;
+    if (saved && Object.keys(saved.answers || {}).length) {
+      ans = { ...saved.answers };
+      if (lvl === "exam" && saved.questionIds?.length) {
+        const restored = saved.questionIds.map((id) => QUESTION_BY_ID[id]).filter(Boolean);
+        if (restored.length === 65) qs = restored;
+        startedAt = saved.startedAt || null;
+      }
+    }
+    if (lvl === "exam") {
+      const elapsed = startedAt ? Math.floor((Date.now() - new Date(startedAt).getTime()) / 1000) : 0;
+      if (!startedAt || elapsed >= EXAM_MINUTES * 60) {
+        // Fresh simulation (also the path when a saved one already ran out of time).
+        qs = levelQuestions("exam"); ans = {}; startedAt = new Date().toISOString();
+      }
+      setSecondsLeft(Math.max(0, EXAM_MINUTES * 60 - Math.floor((Date.now() - new Date(startedAt).getTime()) / 1000)));
+    } else {
+      setSecondsLeft(null);
+    }
+    startedRef.current = startedAt || new Date().toISOString();
+    setLevel(lvl); setQuestions(qs); setAnswers(ans); setFlags({});
+    setPage(0); setResult(null); setView("taking");
+    window.scrollTo({ top: 0 });
+  };
+
+  const pick = (qid, idx) => {
+    const ans = { ...answers, [qid]: idx };
+    setAnswers(ans);
+    saveProgress(level, ans, questions, level === "exam" ? startedRef.current : null);
+  };
+
+  const submit = useCallback(async (auto = false) => {
+    if (busy || !level) return;
+    const unanswered = questions.filter((q) => answers[q.id] === undefined).length;
+    if (!auto && unanswered > 0 &&
+        !window.confirm(`${unanswered} question${unanswered === 1 ? " is" : "s are"} unanswered — submit anyway? Unanswered count as wrong.`)) return;
     setBusy(true);
     try {
-      const d = await api("submitQuiz", { answers: QUIZ.map((_, i) => answers[i] ?? -1) });
+      const d = await api("submitQuiz", {
+        level,
+        questionIds: questions.map((q) => q.id),
+        answers: questions.map((q) => answers[q.id] ?? -1),
+        durationSec: startedRef.current ? Math.round((Date.now() - new Date(startedRef.current).getTime()) / 1000) : undefined,
+      });
       setResult(d.attempt);
-      setState({ ...state, quizAttempts: [d.attempt, ...state.quizAttempts] });
+      setState((s) => ({
+        ...s,
+        quizAttempts: [d.attempt, ...(s.quizAttempts || [])],
+        quizProgress: { ...(s.quizProgress || {}), [level]: undefined },
+      }));
+      setView("result");
       window.scrollTo({ top: 0, behavior: "smooth" });
     } finally { setBusy(false); }
-  };
-  const weak = result ? Object.entries(result.byDomain).sort((a, b) => a[1].correct / a[1].total - b[1].correct / b[1].total)[0] : null;
-  return (
-    <>
-      <p className="sub">Questions use acronyms like the real exam — tap or hover any underlined term for its full form and definition, or check the <button onClick={() => go && go("glossary")}>Glossary</button>. Explanations after submitting expand everything.</p>
-      {result && <div className="card">
-        <h3>Score: {result.score}/{result.total} ({Math.round((result.score / result.total) * 100)}%)</h3>
-        <div className="grid">{DOMAINS.map((d) => {
-          const s = result.byDomain[d.id] || { correct: 0, total: 0 };
-          return <div className="stat" key={d.id}><b>{s.correct}/{s.total}</b><span>{domainName(d.id)} ({d.weight}% of exam)</span></div>;
-        })}</div>
-        {weak && <p className="sub">Weakest domain: <b>{domainName(weak[0])}</b> — drill it next, and add flashcards for every miss below.</p>}
-        <button onClick={() => { setResult(null); setAnswers({}); }}>Retake quiz</button>
-      </div>}
-      {QUIZ.map((q, i) => (
-        <div className="card" key={q.id}>
-          <p><b>{i + 1}.</b> <TermText text={q.q} /> <span className="pill">{domainName(q.domain)}</span></p>
-          {q.options.map((opt, j) => {
-            let cls = "opt";
-            if (result) { if (j === q.answer) cls += " correct"; else if (answers[i] === j) cls += " wrong"; }
-            else if (answers[i] === j) cls += " picked";
-            return <button key={j} className={cls} disabled={Boolean(result)} onClick={() => setAnswers({ ...answers, [i]: j })}>{String.fromCharCode(65 + j)}. <TermText text={opt} /></button>;
-          })}
-          {result && <><p className="sub">{answers[i] === q.answer ? "✓ " : "✗ "}<TermText text={q.why} /></p>
-          <LearnLinks topicKey={QUIZ_TOPICS[i]} label="📚 Learn this topic — docs & cheat sheets" /></>}
+  }, [busy, level, questions, answers, setState]);
+
+  // Exam-simulation countdown; auto-submit at zero.
+  useEffect(() => {
+    if (view !== "taking" || level !== "exam" || secondsLeft === null) return;
+    if (secondsLeft <= 0) { submit(true); return; }
+    const t = setTimeout(() => setSecondsLeft((s) => (s === null ? s : s - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [view, level, secondsLeft, submit]);
+
+  if (view === "levels") {
+    return (<>
+      <p className="sub">Stepped levels over a {QUESTION_BANK.length}-question original bank (written for this app in the style of the official exam guide — for AWS's own questions, use the official Skill Builder practice set in Resources). Questions use acronyms like the real exam — tap any underlined term for its full form, or check the <button onClick={() => go && go("glossary")}>Glossary</button>. Explanations after submitting expand everything. Nothing is locked: jump to any level, but ≥80% is the sign you're ready for the next.</p>
+      <div className="grid">
+        {LEVELS.map((l) => {
+          const best = bestFor(l.id);
+          const saved = progress[l.id];
+          const savedCount = saved ? Object.keys(saved.answers || {}).length : 0;
+          const tries = attempts.filter((a) => a.level === l.id).length;
+          return (
+            <div className="card level-card" key={l.id}>
+              <h3>{l.icon} {l.name} {suggested === l.id && <span className="pill">suggested next</span>}</h3>
+              <p className="sub">{l.count} questions{l.id === "exam" ? ` · ${EXAM_MINUTES} minutes · pass ${EXAM_PASS_MARK}/1000` : ""}</p>
+              <p className="sub">{l.blurb}</p>
+              <p className="sub">
+                {best !== null ? <>Best: <b>{best}%</b> · {tries} attempt{tries === 1 ? "" : "s"}</> : "Not attempted yet"}
+                {savedCount > 0 && <> · <b>{savedCount}/{l.count} answered</b> in progress</>}
+              </p>
+              <button className="primary" onClick={() => start(l.id)}>
+                {savedCount > 0 ? `Resume ${l.name}` : best !== null ? `Retake ${l.name}` : `Start ${l.name}`}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </>);
+  }
+
+  const lvl = LEVELS.find((l) => l.id === level);
+  const answeredCount = questions.filter((q) => answers[q.id] !== undefined).length;
+  const pageCount = Math.ceil(questions.length / PAGE);
+  const pageQs = questions.slice(page * PAGE, page * PAGE + PAGE);
+  const mm = secondsLeft !== null ? String(Math.floor(secondsLeft / 60)).padStart(2, "0") : null;
+  const ss = secondsLeft !== null ? String(secondsLeft % 60).padStart(2, "0") : null;
+
+  if (view === "taking") {
+    return (<>
+      <div className="card quiz-head">
+        <h3>{lvl.icon} {lvl.name}</h3>
+        <p className="sub">{answeredCount}/{questions.length} answered · set {page + 1} of {pageCount}
+          {level === "exam" && <> · ⏱ <b className={secondsLeft < 600 ? "timer-low" : ""}>{mm}:{ss}</b> left — explanations unlock after you submit</>}
+          {level !== "exam" && <> · progress saves automatically, leave and resume anytime</>}
+        </p>
+        <div className="bar"><i style={{ width: `${Math.round((answeredCount / questions.length) * 100)}%` }} /></div>
+        <div className="qnav" aria-label="Question navigator">
+          {questions.map((q, i) => (
+            <button key={q.id} title={`Question ${i + 1}${flags[q.id] ? " (flagged)" : ""}`}
+              className={`${answers[q.id] !== undefined ? "done" : ""}${flags[q.id] ? " flagged" : ""}${Math.floor(i / PAGE) === page ? " here" : ""}`}
+              onClick={() => setPage(Math.floor(i / PAGE))}>{i + 1}</button>
+          ))}
         </div>
-      ))}
-      {!result && <p><button className="primary" disabled={busy || Object.keys(answers).length < QUIZ.length} onClick={submit}>
-        {Object.keys(answers).length < QUIZ.length ? `Answer all ${QUIZ.length} questions (${Object.keys(answers).length} done)` : "Submit quiz"}</button></p>}
-    </>
-  );
+        <p>
+          <button disabled={page === 0} onClick={() => { setPage(page - 1); window.scrollTo({ top: 0 }); }}>← Previous set</button>{" "}
+          <button disabled={page >= pageCount - 1} onClick={() => { setPage(page + 1); window.scrollTo({ top: 0 }); }}>Next set →</button>{" "}
+          <button onClick={() => setView("levels")}>Save &amp; exit</button>
+        </p>
+      </div>
+      {pageQs.map((q, pi) => {
+        const i = page * PAGE + pi;
+        return (
+          <div className="card" key={q.id}>
+            <p><b>{i + 1}.</b> <TermText text={q.q} /> <span className="pill">{domainName(q.domain)}</span>{" "}
+              <button className="flag-btn" aria-pressed={Boolean(flags[q.id])}
+                onClick={() => setFlags({ ...flags, [q.id]: !flags[q.id] })}>
+                {flags[q.id] ? "🚩 Flagged" : "⚑ Flag for review"}
+              </button>
+            </p>
+            {q.options.map((opt, j) => (
+              <button key={j} className={`opt${answers[q.id] === j ? " picked" : ""}`} onClick={() => pick(q.id, j)}>
+                {String.fromCharCode(65 + j)}. <TermText text={opt} />
+              </button>
+            ))}
+          </div>
+        );
+      })}
+      <div className="card">
+        <p>
+          <button disabled={page === 0} onClick={() => { setPage(page - 1); window.scrollTo({ top: 0 }); }}>← Previous set</button>{" "}
+          {page < pageCount - 1
+            ? <button className="primary" onClick={() => { setPage(page + 1); window.scrollTo({ top: 0 }); }}>Next set →</button>
+            : <button className="primary" disabled={busy} onClick={() => submit(false)}>
+                {busy ? "Submitting…" : `Submit ${lvl.name} (${answeredCount}/${questions.length} answered)`}
+              </button>}
+        </p>
+        {page < pageCount - 1 && <p className="sub">You can submit early from the last set — or jump there with the number grid above.</p>}
+      </div>
+    </>);
+  }
+
+  // Result / review
+  const weak = result ? Object.entries(result.byDomain)
+    .filter(([, s]) => s.total > 0)
+    .sort((a, b) => a[1].correct / a[1].total - b[1].correct / b[1].total)[0] : null;
+  const pct = result ? Math.round((result.score / result.total) * 100) : 0;
+  const nextLevel = LEVELS[LEVELS.findIndex((l) => l.id === level) + 1];
+  return (<>
+    <div className="card">
+      <h3>{lvl.icon} {lvl.name}: {result.score}/{result.total} ({pct}%)</h3>
+      {level === "exam" && (
+        <p className="sub">Estimated scaled score: <b>{result.scaledScore ?? scaledEstimate(result.score, result.total)}/1000</b> —
+          {(result.scaledScore ?? scaledEstimate(result.score, result.total)) >= EXAM_PASS_MARK
+            ? <> above the {EXAM_PASS_MARK} pass mark 🎉 (estimate only; AWS equates each real exam form)</>
+            : <> below the {EXAM_PASS_MARK} pass mark — keep drilling, then re-simulate (estimate only)</>}
+          {result.durationSec ? <> · finished in {Math.round(result.durationSec / 60)} min</> : null}
+        </p>
+      )}
+      <div className="grid">{DOMAINS.map((d) => {
+        const s = result.byDomain[d.id] || { correct: 0, total: 0 };
+        return <div className="stat" key={d.id}><b>{s.correct}/{s.total}</b><span>{domainName(d.id)} ({d.weight}% of exam)</span></div>;
+      })}</div>
+      {weak && <p className="sub">Weakest domain: <b>{domainName(weak[0])}</b> — drill it next, and add flashcards for every miss below.</p>}
+      {pct >= 80 && nextLevel && <p className="sub">≥80% — you're ready for <b>{nextLevel.name}</b>.</p>}
+      <p>
+        <button onClick={() => setView("levels")}>← All levels</button>{" "}
+        <button onClick={() => start(level)}>Retake {lvl.name}</button>{" "}
+        {pct >= 80 && nextLevel && <button className="primary" onClick={() => start(nextLevel.id)}>Start {nextLevel.name} →</button>}
+      </p>
+    </div>
+    {questions.map((q, i) => (
+      <div className="card" key={q.id}>
+        <p><b>{i + 1}.</b> <TermText text={q.q} /> <span className="pill">{domainName(q.domain)}</span></p>
+        {q.options.map((opt, j) => {
+          let cls = "opt";
+          if (j === q.answer) cls += " correct";
+          else if (answers[q.id] === j) cls += " wrong";
+          return <button key={j} className={cls} disabled>{String.fromCharCode(65 + j)}. <TermText text={opt} /></button>;
+        })}
+        <p className="sub">{answers[q.id] === q.answer ? "✓ " : answers[q.id] === undefined ? "— not answered. " : "✗ "}<TermText text={q.why} /></p>
+        <LearnLinks topicKey={q.topic} label="📚 Learn this topic — docs & cheat sheets" />
+      </div>
+    ))}
+    <div className="card"><p><button onClick={() => setView("levels")}>← All levels</button></p></div>
+  </>);
 }
 
 function Resources({ compact = false }) {
@@ -829,6 +1030,281 @@ function MatchPairs({ onDone }) {
 }
 
 
+// ---- Labs: architecture simulator scenarios + guided hands-on labs ----
+function Labs({ state, setState }) {
+  const [view, setView] = useState(null); // {type:"scenario"|"guided", id}
+  const labs = state.labs || { scenarios: {}, guided: {} };
+  const saveLabs = (next) => setState((s) => ({ ...s, labs: next }));
+
+  if (view?.type === "scenario") {
+    const s = SCENARIO_BY_ID[view.id];
+    return <Scenario key={s.id} scenario={s} record={labs.scenarios[s.id]}
+      onBack={() => setView(null)}
+      onSubmit={async (score) => { const d = await api("submitScenario", { scenarioId: s.id, score }); saveLabs(d.labs); }} />;
+  }
+  if (view?.type === "guided") {
+    const l = GUIDED_BY_ID[view.id];
+    return <GuidedLab key={l.id} lab={l} record={labs.guided[l.id]}
+      onBack={() => setView(null)}
+      onComplete={async (checkScore) => { const d = await api("completeGuidedLab", { labId: l.id, checkScore }); saveLabs(d.labs); }}
+      onUnmark={async () => { const d = await api("completeGuidedLab", { labId: l.id, done: false }); saveLabs(d.labs); }} />;
+  }
+
+  const simDone = SCENARIOS.filter((s) => labs.scenarios[s.id]).length;
+  const guidedDone = GUIDED_LABS.filter((l) => labs.guided[l.id]?.done).length;
+  return (<>
+    <div className="card">
+      <h3>🧪 Labs — learn by building</h3>
+      <p className="sub">Two kinds of hands-on practice. <b>Simulator scenarios</b> run entirely here in the app — design an architecture, get it validated, learn from every wrong choice. No AWS account needed. <b>Guided labs</b> walk you through building the real thing in your own AWS Free Tier account, step by step, with cleanup instructions so you never get a surprise bill. Tap any underlined term for its full form.</p>
+      <div className="bar"><i style={{ width: `${((simDone + guidedDone) / (SCENARIOS.length + GUIDED_LABS.length)) * 100}%` }} /></div>
+      <p className="sub">{simDone}/{SCENARIOS.length} simulator scenarios · {guidedDone}/{GUIDED_LABS.length} guided labs completed</p>
+    </div>
+    <h3 style={{ margin: "18px 0 4px" }}>🎛️ Architecture simulator</h3>
+    <div className="grid">
+      {SCENARIOS.map((s) => {
+        const r = labs.scenarios[s.id];
+        return (
+          <div className="card lab-card" key={s.id}>
+            <h3>{s.icon} {s.title}</h3>
+            <p className="sub">{domainName(s.domain)} · ~{s.minutes} min{r ? ` · best ${r.best}/${r.total}${r.best === r.total ? " 🏆" : ""}` : ""}</p>
+            <button className={r ? "" : "primary"} onClick={() => setView({ type: "scenario", id: s.id })}>{r ? "Play again" : "Start scenario"}</button>
+          </div>
+        );
+      })}
+    </div>
+    <h3 style={{ margin: "18px 0 4px" }}>🛠️ Guided hands-on labs (your AWS account)</h3>
+    <div className="grid">
+      {GUIDED_LABS.map((l) => {
+        const r = labs.guided[l.id];
+        return (
+          <div className="card lab-card" key={l.id}>
+            <h3>{l.icon} {l.title}</h3>
+            <p className="sub">{domainName(l.domain)} · ~{l.minutes} min{r?.done ? ` · ✓ done ${r.completedAt.slice(0, 10)}` : ""}</p>
+            <button className={r?.done ? "" : "primary"} onClick={() => setView({ type: "guided", id: l.id })}>{r?.done ? "Review lab" : "Start lab"}</button>
+          </div>
+        );
+      })}
+    </div>
+  </>);
+}
+
+function Scenario({ scenario: s, record, onBack, onSubmit }) {
+  const [placements, setPlacements] = useState({}); // place: compId -> slotId
+  const [selected, setSelected] = useState(null);
+  const [toggles, setToggles] = useState({}); // config: optionId -> bool
+  const [round, setRound] = useState(0); // decide
+  const [picked, setPicked] = useState(null);
+  const [decideScore, setDecideScore] = useState(0);
+  const [result, setResult] = useState(null); // {score,total,items:[{label,ok,why}]}
+  const [busy, setBusy] = useState(false);
+  const total = scenarioTotal(s);
+
+  const finish = async (score, items) => {
+    setResult({ score, total, items });
+    setBusy(true);
+    try { await onSubmit(score); } catch { /* progress save is best-effort; feedback still shows */ }
+    setBusy(false);
+  };
+
+  const validatePlace = () => {
+    const items = s.palette.map((c) => {
+      const slotId = placements[c.id];
+      const slot = s.slots.find((x) => x.id === slotId);
+      const ok = c.distractor ? !slotId : Boolean(slot && slot.accepts.includes(c.id));
+      return { label: c.label, ok, why: c.why, note: c.distractor ? (slotId ? `You placed it in: ${slot.label}` : "You left it out — correct.") : (slotId ? `Placed in: ${slot.label}` : "You didn't place it.") };
+    });
+    finish(items.filter((i) => i.ok).length, items);
+  };
+  const validateConfig = () => {
+    const items = s.options.map((o) => ({
+      label: o.label, ok: Boolean(toggles[o.id]) === o.correct, why: o.why,
+      note: toggles[o.id] ? "You turned it ON." : "You left it OFF.",
+    }));
+    finish(items.filter((i) => i.ok).length, items);
+  };
+  const pickDecide = (opt) => {
+    if (picked) return;
+    setPicked(opt);
+    if (opt.correct) setDecideScore((n) => n + 1);
+  };
+  const nextRound = () => {
+    const score = decideScore;
+    if (round + 1 >= s.rounds.length) {
+      finish(score, s.rounds.map((r, i) => {
+        const right = r.options.find((o) => o.correct);
+        return { label: `Client ${i + 1}: ${right.label}`, ok: null, why: right.why };
+      }));
+    } else { setRound(round + 1); setPicked(null); }
+  };
+  const reset = () => { setPlacements({}); setSelected(null); setToggles({}); setRound(0); setPicked(null); setDecideScore(0); setResult(null); };
+
+  return (
+    <div className="card">
+      <p><button onClick={onBack}>← All labs</button>{record && <span className="pill">best {record.best}/{record.total}</span>}</p>
+      <h3>{s.icon} {s.title}</h3>
+      <p><TermText text={s.brief} /></p>
+      <p className="sub">{s.how}</p>
+
+      {s.kind === "place" && !result && (<>
+        <div className="lab-board">
+          {s.slots.map((slot) => {
+            const placed = s.palette.filter((c) => placements[c.id] === slot.id);
+            return (
+              <div key={slot.id} className={`lab-slot${selected ? " armed" : ""}`}
+                onClick={() => { if (selected) { setPlacements((p) => ({ ...p, [selected]: slot.id })); setSelected(null); } }}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => { e.preventDefault(); const id = e.dataTransfer.getData("text/plain"); if (id) setPlacements((p) => ({ ...p, [id]: slot.id })); }}>
+                <b>{slot.label}</b>
+                <div className="sub">{slot.hint}</div>
+                <div className="lab-chips">
+                  {placed.map((c) => (
+                    <button key={c.id} className="lab-chip placed" title="Tap to remove"
+                      onClick={(e) => { e.stopPropagation(); setPlacements((p) => { const n = { ...p }; delete n[c.id]; return n; }); }}>
+                      {c.label} ✕
+                    </button>
+                  ))}
+                  {!placed.length && <span className="sub">{selected ? "Tap here to place" : "Empty"}</span>}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        <h4>Component palette {selected && <span className="sub">— now tap a slot above</span>}</h4>
+        <div className="lab-chips">
+          {s.palette.filter((c) => !placements[c.id]).map((c) => (
+            <button key={c.id} draggable className={`lab-chip${selected === c.id ? " selected" : ""}`}
+              onClick={() => setSelected(selected === c.id ? null : c.id)}
+              onDragStart={(e) => e.dataTransfer.setData("text/plain", c.id)}>
+              {c.label}
+            </button>
+          ))}
+          {s.palette.every((c) => placements[c.id]) && <span className="sub">Palette empty — everything is placed. (Leaving a bad idea unplaced is also a design decision.)</span>}
+        </div>
+        <p><button className="primary" onClick={validatePlace}>Validate my design</button></p>
+      </>)}
+
+      {s.kind === "config" && !result && (<>
+        {s.options.map((o) => (
+          <div className="task" key={o.id}>
+            <input type="checkbox" checked={Boolean(toggles[o.id])} aria-label={o.label}
+              onChange={() => setToggles((t) => ({ ...t, [o.id]: !t[o.id] }))} />
+            <div><TermText text={o.label} /></div>
+          </div>
+        ))}
+        <p><button className="primary" onClick={validateConfig}>Validate my settings</button></p>
+      </>)}
+
+      {s.kind === "decide" && !result && (<>
+        <p className="sub">Brief {round + 1} of {s.rounds.length} · score so far {decideScore}</p>
+        <div className="bar"><i style={{ width: `${(round / s.rounds.length) * 100}%` }} /></div>
+        <p><TermText text={s.rounds[round].brief} /></p>
+        {s.rounds[round].options.map((o) => (
+          <button key={o.id} className={`opt${picked ? (o.correct ? " correct" : picked.id === o.id ? " wrong" : "") : ""}`}
+            disabled={Boolean(picked)} onClick={() => pickDecide(o)}>
+            <TermText text={o.label} />
+          </button>
+        ))}
+        {picked && (
+          <div className={picked.correct ? "ok" : "err"}>
+            <b>{picked.correct ? "✓ Correct." : "✗ Not the best choice."}</b> <TermText text={picked.why} />
+            <p><button className="primary" onClick={nextRound}>{round + 1 >= s.rounds.length ? "See results" : "Next brief →"}</button></p>
+          </div>
+        )}
+      </>)}
+
+      {result && (<>
+        <div className={result.score === result.total ? "ok" : "card"} style={{ marginTop: 12 }}>
+          <h3>{result.score === result.total ? "🏆 Perfect design" : "Design review"} — {result.score}/{result.total}</h3>
+          <p><TermText text={s.teach} /></p>
+        </div>
+        {result.items.map((i, idx) => (
+          <div className="gloss" key={idx}>
+            <b>{i.ok === null ? "•" : i.ok ? "✅" : "❌"} <TermText text={i.label} /></b>
+            {i.note && <div className="sub">{i.note}</div>}
+            <div><TermText text={i.why} /></div>
+          </div>
+        ))}
+        <p className="row">
+          <button className="primary" onClick={reset} disabled={busy}>Try again</button>
+          <button onClick={onBack}>← All labs</button>
+        </p>
+      </>)}
+    </div>
+  );
+}
+
+function GuidedLab({ lab: l, record, onBack, onComplete, onUnmark }) {
+  const [doneSteps, setDoneSteps] = useState({});
+  const [answers, setAnswers] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const checkScore = l.checks.filter((c, i) => answers[i] === c.answer).length;
+  const allChecked = l.checks.every((_, i) => answers[i] !== undefined);
+
+  const complete = async () => {
+    setBusy(true); setMsg("");
+    try { await onComplete(checkScore); setMsg("🎉 Lab marked complete — progress saved to your account."); }
+    catch (e) { setMsg(e.message); }
+    setBusy(false);
+  };
+
+  return (
+    <div className="card">
+      <p><button onClick={onBack}>← All labs</button>{record?.done && <span className="pill">✓ completed {record.completedAt.slice(0, 10)}</span>}</p>
+      <h3>{l.icon} {l.title}</h3>
+      <p><b>Goal:</b> <TermText text={l.goal} /></p>
+      <p className="sub"><b>Before you start:</b> <TermText text={l.prereq} /> · ~{l.minutes} minutes</p>
+      <div className="err" style={{ background: "rgba(255,176,32,.1)", borderColor: "#ffb020" }}>
+        <b>💸 Cost warning:</b> <TermText text={l.cost} />
+      </div>
+      <p className="row">
+        {l.links.map((x) => <a key={x.url} href={x.url} target="_blank" rel="noreferrer"><button type="button">↗ {x.name}</button></a>)}
+      </p>
+      <h4>Steps — tick each one off as you go</h4>
+      {l.steps.map((step, i) => (
+        <div className="task" key={i}>
+          <input type="checkbox" checked={Boolean(doneSteps[i])} aria-label={`Step ${i + 1}`}
+            onChange={() => setDoneSteps((d) => ({ ...d, [i]: !d[i] }))} />
+          <div className={doneSteps[i] ? "done" : ""}><b>{i + 1}.</b> <TermText text={step} /></div>
+        </div>
+      ))}
+      <h4>🧹 Cleanup — do not skip this</h4>
+      {l.cleanup.map((c, i) => (
+        <div className="task" key={i}>
+          <input type="checkbox" checked={Boolean(doneSteps[`c${i}`])} aria-label={`Cleanup ${i + 1}`}
+            onChange={() => setDoneSteps((d) => ({ ...d, [`c${i}`]: !d[`c${i}`] }))} />
+          <div className={doneSteps[`c${i}`] ? "done" : ""}><TermText text={c} /></div>
+        </div>
+      ))}
+      <h4>✅ Check your work</h4>
+      {l.checks.map((c, i) => (
+        <div key={i} style={{ margin: "14px 0" }}>
+          <p><b>{i + 1}. <TermText text={c.q} /></b></p>
+          {c.options.map((o, j) => (
+            <button key={j} className={`opt${answers[i] !== undefined ? (j === c.answer ? " correct" : answers[i] === j ? " wrong" : "") : ""}`}
+              disabled={answers[i] !== undefined} onClick={() => setAnswers((a) => ({ ...a, [i]: j }))}>
+              <TermText text={o} />
+            </button>
+          ))}
+          {answers[i] !== undefined && (
+            <div className={answers[i] === c.answer ? "ok" : "err"}>
+              <b>{answers[i] === c.answer ? "✓ Correct." : "✗ Not quite."}</b> <TermText text={c.why} />
+            </div>
+          )}
+        </div>
+      ))}
+      {msg && <div className="ok">{msg}</div>}
+      <p className="row">
+        <button className="primary" disabled={busy || !allChecked} onClick={complete}>
+          {record?.done ? "Update completion" : "Mark lab complete"}{allChecked ? ` (checks ${checkScore}/${l.checks.length})` : " — answer the checks first"}
+        </button>
+        {record?.done && <button disabled={busy} onClick={async () => { setBusy(true); try { await onUnmark(); setMsg("Completion removed."); } catch (e) { setMsg(e.message); } setBusy(false); }}>Unmark</button>}
+        <button onClick={onBack}>← All labs</button>
+      </p>
+    </div>
+  );
+}
+
 function Glossary() {
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
@@ -920,9 +1396,13 @@ function History({ state }) {
       </div></div>
     <div className="card"><h3>Quiz history</h3>
       {quizAttempts.length ? <table><thead><tr><th>When</th><th>Score</th><th>By domain</th></tr></thead><tbody>
-        {quizAttempts.map((q) => <tr key={q.id}><td>{q.createdAt.slice(0, 10)}</td><td>{q.score}/{q.total} ({Math.round((q.score / q.total) * 100)}%)</td>
+        {quizAttempts.map((q) => <tr key={q.id}><td>{q.createdAt.slice(0, 10)}</td><td>{q.level ? `${q.level === "exam" ? "Exam sim" : q.level[0].toUpperCase() + q.level.slice(1)} · ` : ""}{q.score}/{q.total} ({Math.round((q.score / q.total) * 100)}%){q.scaledScore ? ` · ~${q.scaledScore}/1000` : ""}</td>
           <td>{DOMAINS.map((d) => `${domainName(d.id)} ${q.byDomain[d.id]?.correct ?? 0}/${q.byDomain[d.id]?.total ?? 0}`).join(" · ")}</td></tr>)}
       </tbody></table> : <p className="sub">No quiz attempts yet.</p>}</div>
+    <div className="card"><h3>Labs</h3>
+      <p className="sub">Simulator scenarios: {SCENARIOS.map((s) => `${s.icon} ${s.title}${state.labs?.scenarios?.[s.id] ? ` ✓ ${state.labs.scenarios[s.id].best}/${state.labs.scenarios[s.id].total}` : ""}`).join(" · ")}</p>
+      <p className="sub">Guided hands-on labs: {GUIDED_LABS.map((l) => `${l.icon} ${l.title}${state.labs?.guided?.[l.id]?.done ? " ✓" : ""}`).join(" · ")}</p>
+    </div>
     <div className="card"><h3>Recent activity</h3>
       {events.length ? <table><tbody>{events.slice(0, 25).map((e) => <tr key={e.id}>
         <td>{e.createdAt.replace("T", " ").slice(0, 16)}</td><td>{e.type.replaceAll("_", " ")}</td><td className="sub">{e.detail}</td></tr>)}</tbody></table>
@@ -953,6 +1433,7 @@ function Admin() {
       <div className="stat"><b>{t.plans}</b><span>study plans created</span></div>
       <div className="stat"><b>{t.tasksDone}/{t.tasksTotal}</b><span>tasks completed</span></div>
       <div className="stat"><b>{t.avgQuizPct !== null ? `${t.avgQuizPct}%` : "—"}</b><span>average quiz score ({t.quizAttempts} attempts)</span></div>
+      <div className="stat"><b>{t.labsCompleted ?? 0}</b><span>labs completed (all users)</span></div>
     </div>
     <div className="card"><h3>Signups — last 14 days</h3>
       <div className="row" style={{ alignItems: "flex-end", gap: 4, height: 90 }}>
@@ -970,12 +1451,12 @@ function Admin() {
           <td>{u.saaId}{u.isAdmin ? " ★" : ""}</td><td>{u.name}<div className="sub">{u.email}</div></td>
           <td>{u.examDate || "—"}{u.mode ? <div className="sub">{u.mode} · {u.hoursPerDay}h/day</div> : null}</td>
           <td>{u.tasksDone}/{u.tasksTotal} tasks<div className="sub">{u.cardsKnown} cards known</div></td>
-          <td>{u.quizCount ? `${u.quizAvg}% avg · ${u.quizBest}/${QUIZ.length} best` : "—"}</td>
+          <td>{u.quizCount ? `${u.quizAvg}% avg · ${u.quizBest} best score` : "—"}</td>
           <td>{u.lastActiveAt.slice(0, 10)}</td>
           <td><button onClick={() => setOpen(open === u.id ? null : u.id)}>{open === u.id ? "Hide" : "Detail"}</button></td>
         </tr>
         {open === u.id && <tr key={u.id + "-d"}><td colSpan={7}>
-          Joined {u.createdAt.slice(0, 10)} · {u.cardsSeen} cards seen · {u.quizCount} quiz attempts · role: {u.isAdmin ? "Admin" : "Learner"}{" "}
+          Joined {u.createdAt.slice(0, 10)} · {u.cardsSeen} cards seen · {u.quizCount} quiz attempts · {u.labsScenarios ?? 0} simulator scenarios · {u.labsGuided ?? 0} guided labs · role: {u.isAdmin ? "Admin" : "Learner"}{" "}
           <button onClick={() => toggleAdmin(u)}>{u.isAdmin ? "Demote from admin" : "Promote to admin"}</button>
         </td></tr>}
       </Fragment>)}</tbody></table></div>

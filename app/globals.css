@@ -114,3 +114,24 @@ table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}
   .users-table th:nth-child(3),.users-table td:nth-child(3){display:none}
   .users-table button{padding:5px 8px;font-size:12px}
 }
+
+/* Stepped quiz levels + exam simulation */
+.level-card h3{margin-top:0}
+.quiz-head .bar{margin:10px 0}
+.qnav{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+.qnav button{min-width:38px;padding:6px 0;font-size:13px;border-radius:9px}
+.qnav button.done{border-color:var(--good);background:rgba(61,220,151,.14)}
+.qnav button.flagged{border-color:#ffb020;background:rgba(255,176,32,.16)}
+.qnav button.here{outline:2px solid var(--accent2);outline-offset:1px}
+.flag-btn{font-size:12px;padding:3px 10px;border-radius:20px}
+.timer-low{color:var(--bad)}
+
+/* Labs: simulator board + guided labs */
+.lab-card h3{margin-top:0}
+.lab-board{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:12px;margin:14px 0}
+.lab-slot{border:2px dashed var(--border);border-radius:14px;padding:14px;background:#0d1730;min-width:0;overflow-wrap:break-word}
+.lab-slot.armed{border-color:var(--accent2);cursor:pointer}
+.lab-chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.lab-chip{border-radius:20px;padding:8px 14px;font-size:14px;text-align:left;max-width:100%;overflow-wrap:break-word}
+.lab-chip.selected{background:var(--accent);color:#1a1200;border-color:var(--accent);font-weight:700}
+.lab-chip.placed{background:rgba(76,194,255,.14);border-color:var(--accent2)}

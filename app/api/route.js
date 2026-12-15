@@ -2,8 +2,10 @@ import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { withDb, emptyDb, saveDb } from "../../lib/db.js";
 import { FLASHCARDS, QUIZ, SEED_PLAN, PLAN_TOPICS } from "../../lib/content.js";
+import { QUESTION_BANK, QUESTION_BY_ID, scaledEstimate } from "../../lib/quizbank.js";
 import { topicForTask } from "../../lib/resources.js";
 import { GLOSSARY, GLOSSARY_BY_TERM, hasExpansion, isTypeable } from "../../lib/glossary.js";
+import { SCENARIO_BY_ID, GUIDED_BY_ID, scenarioTotal } from "../../lib/labs.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -164,6 +166,12 @@ function arcadeSummary(state) {
   };
 }
 
+function labsState(db, userId) {
+  db.labs = db.labs || {};
+  if (!db.labs[userId]) db.labs[userId] = { scenarios: {}, guided: {} };
+  return db.labs[userId];
+}
+
 function userState(db, user) {
   const plans = db.plans.filter((p) => p.userId === user.id);
   const plan = plans[plans.length - 1] || null;
@@ -175,8 +183,10 @@ function userState(db, user) {
     flashcardProgress: db.flashcardProgress.filter((f) => f.userId === user.id),
     customCards: db.customCards.filter((c) => c.userId === user.id),
     quizAttempts: db.quizAttempts.filter((q) => q.userId === user.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    quizProgress: (db.quizProgress || {})[user.id] || {},
     events: db.events.filter((e) => e.userId === user.id).slice(-50).reverse(),
     arcade: arcadeSummary(arcadeState(db, user.id)),
+    labs: labsState(db, user.id),
   };
 }
 
@@ -205,6 +215,8 @@ function adminDashboard(db) {
       quizCount: quizzes.length,
       quizBest: quizzes.length ? Math.max(...quizzes.map((q) => q.score)) : null,
       quizAvg: quizzes.length ? Math.round(quizzes.reduce((a, q) => a + (q.score / q.total) * 100, 0) / quizzes.length) : null,
+      labsScenarios: Object.keys(db.labs?.[u.id]?.scenarios || {}).length,
+      labsGuided: Object.values(db.labs?.[u.id]?.guided || {}).filter((g) => g.done).length,
       lastActiveAt: lastEvent?.createdAt || u.createdAt,
     };
   }).sort((a, b) => a.saaId.localeCompare(b.saaId));
@@ -219,6 +231,7 @@ function adminDashboard(db) {
       tasksTotal: users.reduce((a, u) => a + u.tasksTotal, 0),
       avgQuizPct: db.quizAttempts.length ? Math.round(db.quizAttempts.reduce((a, q) => a + (q.score / q.total) * 100, 0) / db.quizAttempts.length) : null,
       quizAttempts: db.quizAttempts.length,
+      labsCompleted: users.reduce((a, u) => a + u.labsScenarios + u.labsGuided, 0),
     },
     signupsByDay, eventsByType, users,
     recentEvents: db.events.slice(-60).reverse().map((e) => ({ ...e, who: emailOf[e.userId] || "unknown" })),
@@ -239,7 +252,7 @@ export async function POST(req) {
   if (action === "status") {
     return withDb(async (db) => noSave({
       ok: true, users: db.users.length, seedClaimed: Boolean(db.meta.seedClaimedBy),
-      flashcards: FLASHCARDS.length, quizQuestions: QUIZ.length,
+      flashcards: FLASHCARDS.length, quizQuestions: QUESTION_BANK.length,
     }));
   }
 
@@ -330,19 +343,59 @@ export async function POST(req) {
           logEvent(db, me.id, "custom_card_added", front.slice(0, 80));
           return NextResponse.json({ ok: true, card });
         }
+        case "saveQuizProgress": {
+          requireAuth();
+          const level = ["easy", "medium", "hard", "exam"].includes(body.level) ? body.level : null;
+          if (!level) return err("Unknown quiz level");
+          db.quizProgress = db.quizProgress || {};
+          db.quizProgress[me.id] = db.quizProgress[me.id] || {};
+          if (body.clear) {
+            delete db.quizProgress[me.id][level];
+          } else {
+            const answers = {};
+            for (const [qid, a] of Object.entries(body.answers || {}).slice(0, 200)) {
+              if (QUESTION_BY_ID[qid] && Number.isInteger(a) && a >= 0 && a <= 3) answers[qid] = a;
+            }
+            const questionIds = Array.isArray(body.questionIds)
+              ? body.questionIds.filter((id) => QUESTION_BY_ID[id]).slice(0, 100) : undefined;
+            db.quizProgress[me.id][level] = {
+              answers, questionIds,
+              startedAt: typeof body.startedAt === "string" ? body.startedAt : undefined,
+              updatedAt: now(),
+            };
+          }
+          return NextResponse.json({ ok: true, quizProgress: db.quizProgress[me.id] });
+        }
         case "submitQuiz": {
           requireAuth();
-          const answers = (Array.isArray(body.answers) ? body.answers : []).slice(0, QUIZ.length)
-            .map((a) => (Number.isInteger(a) && a >= 0 && a <= 3 ? a : -1));
+          // New stepped levels send {level, questionIds, answers}; the legacy
+          // 24-question quiz sent {answers} only — keep grading that too.
+          const level = ["easy", "medium", "hard", "exam"].includes(body.level) ? body.level : "legacy";
+          const ids = Array.isArray(body.questionIds) && body.questionIds.length
+            ? [...new Set(body.questionIds.filter((id) => QUESTION_BY_ID[id]))].slice(0, 100)
+            : QUIZ.map((q) => q.id);
+          if (!ids.length) return err("No valid questions submitted");
+          const rawAnswers = Array.isArray(body.answers) ? body.answers : [];
+          const answers = ids.map((_, i) => {
+            const a = rawAnswers[i];
+            return Number.isInteger(a) && a >= 0 && a <= 3 ? a : -1;
+          });
           let score = 0; const byDomain = {};
-          QUIZ.forEach((q, i) => {
+          ids.forEach((id, i) => {
+            const q = QUESTION_BY_ID[id];
             byDomain[q.domain] = byDomain[q.domain] || { correct: 0, total: 0 };
             byDomain[q.domain].total++;
             if (answers[i] === q.answer) { score++; byDomain[q.domain].correct++; }
           });
-          const attempt = { id: uid(), userId: me.id, score, total: QUIZ.length, byDomain, answers, createdAt: now() };
+          const attempt = {
+            id: uid(), userId: me.id, level, score, total: ids.length, byDomain,
+            questionIds: ids, answers, createdAt: now(),
+            ...(level === "exam" ? { scaledScore: scaledEstimate(score, ids.length) } : {}),
+            ...(Number.isFinite(body.durationSec) ? { durationSec: Math.max(0, Math.round(body.durationSec)) } : {}),
+          };
           db.quizAttempts.push(attempt);
-          logEvent(db, me.id, "quiz_submitted", `${score}/${QUIZ.length}`);
+          if (db.quizProgress?.[me.id]) delete db.quizProgress[me.id][level];
+          logEvent(db, me.id, "quiz_submitted", `${level} ${score}/${ids.length}`);
           return NextResponse.json({ ok: true, attempt });
         }
 
@@ -396,6 +449,37 @@ export async function POST(req) {
           }
           return NextResponse.json({ ok: true, bonus, summary: arcadeSummary(state) });
         }
+        case "submitScenario": {
+          requireAuth();
+          const scenario = SCENARIO_BY_ID[body.scenarioId];
+          if (!scenario) return err("Unknown scenario", 404);
+          const total = scenarioTotal(scenario);
+          const score = Math.max(0, Math.min(total, Math.round(Number(body.score) || 0)));
+          const labs = labsState(db, me.id);
+          const prev = labs.scenarios[scenario.id];
+          labs.scenarios[scenario.id] = {
+            best: Math.max(prev?.best || 0, score), total,
+            attempts: (prev?.attempts || 0) + 1, completedAt: now(),
+          };
+          logEvent(db, me.id, "lab_scenario_completed", `${scenario.title} ${score}/${total}`);
+          return NextResponse.json({ ok: true, labs });
+        }
+        case "completeGuidedLab": {
+          requireAuth();
+          const lab = GUIDED_BY_ID[body.labId];
+          if (!lab) return err("Unknown lab", 404);
+          const labs = labsState(db, me.id);
+          if (body.done === false) {
+            delete labs.guided[lab.id];
+            logEvent(db, me.id, "lab_guided_unmarked", lab.title);
+          } else {
+            const checkTotal = lab.checks.length;
+            const checkScore = Math.max(0, Math.min(checkTotal, Math.round(Number(body.checkScore) || 0)));
+            labs.guided[lab.id] = { done: true, completedAt: now(), checkScore, checkTotal };
+            logEvent(db, me.id, "lab_guided_completed", `${lab.title} (checks ${checkScore}/${checkTotal})`);
+          }
+          return NextResponse.json({ ok: true, labs });
+        }
         case "updateProfile": {
           requireAuth();
           const name = String(body.name || "").trim();
@@ -423,6 +507,8 @@ export async function POST(req) {
           db.quizAttempts = db.quizAttempts.filter((q) => q.userId !== uidToDelete);
           db.events = db.events.filter((e) => e.userId !== uidToDelete);
           if (db.arcade) delete db.arcade[uidToDelete];
+          if (db.labs) delete db.labs[uidToDelete];
+          if (db.quizProgress) delete db.quizProgress[uidToDelete];
           if (db.users.length === 0) { db.meta.seedClaimedBy = null; db.meta.nextUserSeq = 1; }
           const res = NextResponse.json({ ok: true, deleted: true });
           res.cookies.set("saa_session", "", { httpOnly: true, path: "/", maxAge: 0 });
