@@ -359,6 +359,19 @@ export async function POST(req) {
           logEvent(db, me.id, "arcade_match", `match-pairs completed in ${Math.max(0, Math.round(Number(body.seconds) || 0))}s, +${bonus} pts`);
           return NextResponse.json({ ok: true, bonus, summary: arcadeSummary(state) });
         }
+        case "updateProfile": {
+          requireAuth();
+          const name = String(body.name || "").trim();
+          if (!name) return err("Display name cannot be empty");
+          me.name = name.slice(0, 80);
+          let plan = db.plans.filter((p) => p.userId === me.id).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))[0] || null;
+          if (body.examDate) {
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(String(body.examDate))) return err("Pick a valid exam date");
+            if (plan) plan.examDate = String(body.examDate);
+          }
+          logEvent(db, me.id, "profile_updated", plan && body.examDate ? `exam ${body.examDate}` : "");
+          return NextResponse.json({ ok: true, user: publicUser(me), plan });
+        }
         case "admin": {
           requireAuth();
           if (!me.isAdmin) return err("Admin access only", 403);

@@ -87,6 +87,9 @@ export default function Page() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   const refresh = useCallback(async () => {
     try { const d = await api("me"); setState(d.user ? d : null); }
@@ -99,37 +102,72 @@ export default function Page() {
   if (!state?.user) return <Auth onDone={(d) => { setState(d); if (d.claimedSeedPlan) setNotice("Welcome, Admin! Your Dec 27 sprint plan (37 tasks, 21 hrs) has been loaded into your account."); }} />;
 
   const { user, plan, tasks } = state;
-  const tabs = [["dashboard", "Dashboard"], ["plan", "Study Plan"], ["flashcards", "Flashcards"], ["arcade", "🎮 Arcade"], ["quiz", "Quiz"], ["resources", "Resources"], ["cheats", "Cheat Sheets"], ["glossary", "Glossary"], ["history", "My History"]];
-  if (user.isAdmin) tabs.push(["admin", "Admin"]);
+  const tabs = [
+    ["dashboard", "Dashboard", "🏠"],
+    ["plan", "Study Plan", "🗓️"],
+    ["flashcards", "Flashcards", "🃏"],
+    ["arcade", "Arcade", "🎮"],
+    ["quiz", "Quiz", "❓"],
+    ["resources", "Resources", "📚"],
+    ["cheats", "Cheat Sheets", "📋"],
+    ["glossary", "Glossary", "📖"],
+  ];
+  const goTab = (id) => { setTab(id); setDrawerOpen(false); setMenuOpen(false); };
+  const signOut = async () => { setMenuOpen(false); await api("logout"); setState(null); };
 
   return (
-    <div className="wrap">
-      <header className="top">
-        <div>
-          <div className="logo">AWS <span>SAA-C03</span> Exam Tutor</div>
-          <div className="sub">{user.name} · {user.saaId}{user.isAdmin ? " · Admin/Owner" : ""}</div>
-        </div>
-        <button onClick={async () => { await api("logout"); setState(null); }}>Sign out</button>
-      </header>
-      {notice && <div className="ok">{notice}</div>}
-      {error && <div className="err">{error}</div>}
-      <nav className="tabs">
-        {tabs.map(([id, label]) => <button key={id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>{label}</button>)}
-      </nav>
-      {tab === "dashboard" && <Dashboard state={state} go={setTab} />}
-      {tab === "plan" && <Plan state={state} setState={setState} setError={setError} />}
-      {tab === "flashcards" && <Flashcards state={state} setState={setState} go={setTab} />}
-      {tab === "arcade" && <Arcade state={state} setState={setState} />}
-      {tab === "quiz" && <Quiz state={state} setState={setState} go={setTab} />}
-      {tab === "resources" && <Resources />}
-      {tab === "cheats" && <Cheats go={setTab} />}
-      {tab === "glossary" && <Glossary />}
-      {tab === "history" && <History state={state} />}
-      {tab === "admin" && user.isAdmin && <Admin />}
-      <footer>
-        Free and open source (MIT). Not affiliated with Amazon Web Services. Exam: 65 questions · 130 minutes · pass 720/1000 ·
-        Secure 30% · Resilient 26% · High-Performing 24% · Cost-Optimized 20%.
-      </footer>
+    <div className="shell">
+      <div className={`drawer-scrim${drawerOpen ? " open" : ""}`} onClick={() => setDrawerOpen(false)} aria-hidden="true" />
+      <aside className={`sidebar${drawerOpen ? " open" : ""}${collapsed ? " collapsed" : ""}`} aria-label="Main navigation">
+        <div className="brand">AWS <span>SAA-C03</span><br />Exam Tutor</div>
+        <nav>
+          {tabs.map(([id, label, ico]) => (
+            <button key={id} className={tab === id ? "active" : ""} onClick={() => goTab(id)} title={label} aria-current={tab === id ? "page" : undefined}>
+              <span className="ico" aria-hidden="true">{ico}</span><span className="lbl">{label}</span>
+            </button>
+          ))}
+        </nav>
+        <button className="collapse-btn" onClick={() => setCollapsed(!collapsed)} title={collapsed ? "Expand menu" : "Collapse menu"}>
+          <span className="ico" aria-hidden="true">{collapsed ? "»" : "«"}</span><span className="lbl">Collapse</span>
+        </button>
+      </aside>
+      <div className="maincol">
+        <header className="topbar">
+          <button className="icon-btn hamburger" onClick={() => setDrawerOpen(true)} aria-label="Open navigation menu">☰</button>
+          <div className="title">AWS <span>SAA-C03</span> Exam Tutor</div>
+          <div className="account-wrap">
+            <button className="icon-btn" onClick={() => setMenuOpen(!menuOpen)} aria-label="Account menu" aria-haspopup="menu" aria-expanded={menuOpen}>⋮</button>
+            {menuOpen && (
+              <div className="account-menu" role="menu">
+                <div className="who"><b>{user.name}</b><span>{user.saaId}{user.isAdmin ? " · Admin/Owner" : ""}</span></div>
+                <button role="menuitem" className={tab === "history" ? "active" : ""} onClick={() => goTab("history")}><span aria-hidden="true">🕘</span> My History</button>
+                {user.isAdmin && <button role="menuitem" className={tab === "admin" ? "active" : ""} onClick={() => goTab("admin")}><span aria-hidden="true">🛡️</span> Admin</button>}
+                <button role="menuitem" className={tab === "settings" ? "active" : ""} onClick={() => goTab("settings")}><span aria-hidden="true">⚙️</span> Settings</button>
+                <button role="menuitem" onClick={signOut}><span aria-hidden="true">🚪</span> Sign out</button>
+              </div>
+            )}
+          </div>
+        </header>
+        <main className="content" onClick={() => menuOpen && setMenuOpen(false)}>
+          {notice && <div className="ok">{notice}</div>}
+          {error && <div className="err">{error}</div>}
+          {tab === "dashboard" && <Dashboard state={state} go={setTab} />}
+          {tab === "plan" && <Plan state={state} setState={setState} setError={setError} />}
+          {tab === "flashcards" && <Flashcards state={state} setState={setState} go={setTab} />}
+          {tab === "arcade" && <Arcade state={state} setState={setState} />}
+          {tab === "quiz" && <Quiz state={state} setState={setState} go={setTab} />}
+          {tab === "resources" && <Resources />}
+          {tab === "cheats" && <Cheats go={setTab} />}
+          {tab === "glossary" && <Glossary />}
+          {tab === "history" && <History state={state} />}
+          {tab === "settings" && <Settings state={state} setState={setState} signOut={signOut} />}
+          {tab === "admin" && user.isAdmin && <Admin />}
+          <footer>
+            Free and open source (MIT). Not affiliated with Amazon Web Services. Exam: 65 questions · 130 minutes · pass 720/1000 ·
+            Secure 30% · Resilient 26% · High-Performing 24% · Cost-Optimized 20%.
+          </footer>
+        </main>
+      </div>
     </div>
   );
 }
@@ -649,6 +687,40 @@ function Glossary() {
     {shown === 0 && <div className="card"><p className="sub">No terms match “{query}”. Try a shorter search.</p></div>}
   </>);
 }
+
+function Settings({ state, setState, signOut }) {
+  const { user, plan } = state;
+  const [name, setName] = useState(user.name);
+  const [examDate, setExamDate] = useState(plan?.examDate || "");
+  const [msg, setMsg] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const save = async (e) => {
+    e.preventDefault(); setBusy(true); setMsg(""); setError("");
+    try {
+      const d = await api("updateProfile", { name, examDate: examDate || undefined });
+      setState({ ...state, user: d.user, plan: d.plan ?? state.plan });
+      setMsg("Settings saved.");
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  };
+  return (
+    <form className="card" onSubmit={save}>
+      <h3>⚙️ Settings</h3>
+      <p className="sub">{user.email} · {user.saaId}{user.isAdmin ? " · Admin/Owner" : ""}</p>
+      {msg && <div className="ok">{msg}</div>}
+      {error && <div className="err">{error}</div>}
+      <label>Display name</label>
+      <input required value={name} onChange={(e) => setName(e.target.value)} />
+      <label>Exam date{plan ? "" : " (build a study plan first to set this)"}</label>
+      <input type="date" value={examDate} disabled={!plan} onChange={(e) => setExamDate(e.target.value)} />
+      {plan && <p className="sub">Changing the exam date updates your countdown. Your existing tasks keep their dates — regenerate the plan from Study Plan if you want the schedule rebuilt around a new date.</p>}
+      <p><button className="primary" disabled={busy}>{busy ? "Saving…" : "Save settings"}</button></p>
+      <p><button type="button" onClick={signOut}>🚪 Sign out</button></p>
+    </form>
+  );
+}
+
 
 function History({ state }) {
   const { user, plan, tasks, flashcardProgress, quizAttempts, events } = state;
