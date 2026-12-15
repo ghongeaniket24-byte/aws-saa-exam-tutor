@@ -33,8 +33,14 @@ table{width:100%;border-collapse:collapse;font-size:14px}th,td{padding:8px;borde
 ul.tight li{margin:7px 0;line-height:1.5}
 footer{color:var(--muted);font-size:13px;margin-top:36px;line-height:1.6}
 @media(max-width:640px){.flash .front{font-size:19px}table{font-size:12px}}
-.term{border-bottom:1px dotted var(--accent2);cursor:help;position:relative}
-.term:hover::after,.term:focus::after,.term.open::after{content:attr(data-tip);position:absolute;left:0;top:1.5em;z-index:50;width:min(320px,80vw);background:#0d1730;border:1px solid var(--accent2);border-radius:10px;padding:10px 12px;font-size:13px;font-weight:400;line-height:1.45;color:var(--text);white-space:normal;text-align:left;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.term{border-bottom:1px dotted var(--accent2);cursor:help}
+.term.open{background:rgba(76,194,255,.18);border-radius:4px}
+/* Single global definition tooltip (JS-managed; only one open at a time) */
+.term-tip{position:fixed;z-index:90;max-width:calc(100vw - 24px);background:#0d1730;border:1px solid var(--accent2);border-radius:12px;padding:12px 34px 12px 14px;font-size:14px;font-weight:400;line-height:1.5;color:var(--text);text-align:left;box-shadow:0 12px 32px rgba(0,0,0,.6);max-height:calc(100dvh - 24px);overflow-y:auto}
+.term-tip.sheet{left:12px;right:12px;bottom:12px;width:auto;font-size:15px;padding:14px 40px 14px 16px;border-radius:16px}
+.term-tip-why{margin-top:8px;color:var(--muted);font-size:13px}
+.term-tip-close{position:absolute;top:6px;right:6px;width:30px;height:30px;padding:0;border:none;background:transparent;color:var(--muted);font-size:15px;border-radius:8px}
+.term-tip-close:hover{background:var(--panel2);color:var(--text)}
 .keyterms{text-align:left;background:var(--panel2);border:1px solid var(--border);border-radius:12px;padding:12px 14px;margin-top:12px;font-size:14px;line-height:1.5}
 .gloss{border-bottom:1px solid var(--border);padding:10px 0}
 .gloss:last-child{border-bottom:none}

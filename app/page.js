@@ -1,7 +1,7 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { DOMAINS, FLASHCARDS, QUIZ, RESOURCES, CHEAT_SHEETS, EXAM_CHECKLIST } from "../lib/content.js";
-import { GLOSSARY, GLOSSARY_GROUPS, GLOSSARY_BY_TERM } from "../lib/glossary.js";
+import { GLOSSARY, GLOSSARY_GROUPS, GLOSSARY_BY_TERM, hasExpansion } from "../lib/glossary.js";
 import { TOPIC_RESOURCES, topicForTask, CARD_TOPICS, QUIZ_TOPICS } from "../lib/resources.js";
 
 const domainName = (id) => DOMAINS.find((d) => d.id === id)?.name.replace("Design ", "").replace(" Architectures", "") || id;
@@ -60,16 +60,112 @@ const ALIASES = {
 };
 const TERM_RE = new RegExp("\\b(" + Object.keys(ALIASES).sort((a, b) => b.length - a.length)
   .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")\\b", "g");
+// Single global definition tooltip: only one can be open at a time, anywhere in the app.
+// Mobile (<=640px): bottom-anchored sheet, always fully on screen.
+// Desktop: floating card clamped/flipped to stay inside the viewport.
+const TipCtx = createContext(null);
+
+function TermTipProvider({ children }) {
+  const [tip, setTip] = useState(null); // {id, g, rect, pinned}
+  const [pos, setPos] = useState(null); // {left, top, width} desktop only
+  const tipRef = useRef(null);
+  const close = useCallback(() => { setTip(null); setPos(null); }, []);
+
+  const open = useCallback((id, g, el, pinned) => {
+    setPos(null);
+    setTip({ id, g, rect: el.getBoundingClientRect(), pinned: Boolean(pinned) });
+  }, []);
+
+  const api = useMemo(() => ({
+    openId: tip?.id || null,
+    hover(id, g, el) { setTip((t) => (t?.pinned && t.id !== id ? t : { id, g, rect: el.getBoundingClientRect(), pinned: false })); setPos(null); },
+    unhover(id) { setTip((t) => (t && t.id === id && !t.pinned ? null : t)); },
+    toggle(id, g, el) {
+      setTip((t) => {
+        if (t && t.id === id && t.pinned) return null;
+        return { id, g, rect: el.getBoundingClientRect(), pinned: true };
+      });
+      setPos(null);
+    },
+    close,
+  }), [tip?.id, close]);
+
+  // Close on tap/click anywhere else, scroll, resize, or Escape.
+  useEffect(() => {
+    if (!tip) return;
+    const onPointer = (e) => {
+      if (e.target.closest?.(".term") || e.target.closest?.(".term-tip")) return;
+      close();
+    };
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    document.addEventListener("pointerdown", onPointer, true);
+    window.addEventListener("scroll", close, { capture: true, passive: true });
+    window.addEventListener("resize", close);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer, true);
+      window.removeEventListener("scroll", close, { capture: true });
+      window.removeEventListener("resize", close);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [tip, close]);
+
+  // Desktop positioning: measure rendered tooltip, clamp horizontally, flip above if needed.
+  useEffect(() => {
+    if (!tip || window.innerWidth <= 640) { setPos(null); return; }
+    const el = tipRef.current;
+    if (!el) return;
+    const margin = 12;
+    const width = Math.min(340, window.innerWidth - margin * 2);
+    const height = el.offsetHeight;
+    const left = Math.max(margin, Math.min(tip.rect.left, window.innerWidth - width - margin));
+    let top = tip.rect.bottom + 8;
+    if (top + height > window.innerHeight - margin) top = tip.rect.top - height - 8;
+    top = Math.max(margin, Math.min(top, window.innerHeight - height - margin));
+    setPos({ left, top, width });
+  }, [tip]);
+
+  const mobile = typeof window !== "undefined" && window.innerWidth <= 640;
+  return (
+    <TipCtx.Provider value={api}>
+      {children}
+      {tip && (
+        <div ref={tipRef} className={`term-tip${mobile ? " sheet" : ""}`} role="tooltip"
+          style={mobile ? undefined : pos ? { left: pos.left, top: pos.top, width: pos.width } : { left: 12, top: 12, width: Math.min(340, window.innerWidth - 24), visibility: "hidden" }}>
+          <button type="button" className="term-tip-close" aria-label="Close definition" onClick={close}>✕</button>
+          <b>{tip.g.term}</b> — {tip.g.full}. {tip.g.def}
+          {tip.g.exam && <div className="term-tip-why">🎯 On the exam: {tip.g.exam}</div>}
+        </div>
+      )}
+    </TipCtx.Provider>
+  );
+}
+
+function TermSpan({ part, g }) {
+  const id = useId();
+  const tip = useContext(TipCtx);
+  const isOpen = tip?.openId === id;
+  return (
+    <span className={`term${isOpen ? " open" : ""}`} tabIndex={0} role="button"
+      aria-expanded={isOpen} aria-label={`${part}: ${g.full}. Activate for definition.`}
+      onPointerEnter={(e) => { if (e.pointerType === "mouse") tip?.hover(id, g, e.currentTarget); }}
+      onPointerLeave={(e) => { if (e.pointerType === "mouse") tip?.unhover(id); }}
+      onFocus={(e) => { if (e.currentTarget.matches(":focus-visible")) tip?.hover(id, g, e.currentTarget); }}
+      onBlur={() => tip?.unhover(id)}
+      onClick={(e) => { e.stopPropagation(); tip?.toggle(id, g, e.currentTarget); }}
+      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); tip?.toggle(id, g, e.currentTarget); } }}>
+      {part}
+    </span>
+  );
+}
+
 function TermText({ text }) {
   if (!text) return null;
   const parts = String(text).split(TERM_RE);
   return <>{parts.map((part, i) => {
     const g = ALIASES[part] ? GLOSSARY_BY_TERM[ALIASES[part]] : null;
     if (!g) return <span key={i}>{part}</span>;
-    return <span key={i} className="term" tabIndex={0}
-      data-tip={`${g.term} — ${g.full}. ${g.def}`}
-      title={`${g.full} — ${g.def}`}
-      onClick={(e) => { e.stopPropagation(); e.currentTarget.classList.toggle("open"); }}>{part}</span>;
+    return <TermSpan key={i} part={part} g={g} />;
   })}</>;
 }
 
@@ -99,7 +195,7 @@ export default function Page() {
   useEffect(() => { refresh(); }, [refresh]);
 
   if (loading) return <div className="wrap"><p>Loading your tutor…</p></div>;
-  if (!state?.user) return <Auth onDone={(d) => { setState(d); if (d.claimedSeedPlan) setNotice("Welcome, Admin! Your Dec 27 sprint plan (37 tasks, 21 hrs) has been loaded into your account."); }} />;
+  if (!state?.user) return <TermTipProvider><Auth onDone={(d) => { setState(d); if (d.claimedSeedPlan) setNotice("Welcome, Admin! Your Dec 27 sprint plan (37 tasks, 21 hrs) has been loaded into your account."); }} /></TermTipProvider>;
 
   const { user, plan, tasks } = state;
   const tabs = [
@@ -116,6 +212,7 @@ export default function Page() {
   const signOut = async () => { setMenuOpen(false); await api("logout"); setState(null); };
 
   return (
+    <TermTipProvider>
     <div className="shell">
       <div className={`drawer-scrim${drawerOpen ? " open" : ""}`} onClick={() => setDrawerOpen(false)} aria-hidden="true" />
       <aside className={`sidebar${drawerOpen ? " open" : ""}${collapsed ? " collapsed" : ""}`} aria-label="Main navigation">
@@ -169,6 +266,7 @@ export default function Page() {
         </main>
       </div>
     </div>
+    </TermTipProvider>
   );
 }
 
@@ -498,18 +596,49 @@ function Cheats({ go }) {
 
 function shuffleArr(a) { const x = [...a]; for (let i = x.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [x[i], x[j]] = [x[j], x[i]]; } return x; }
 function normalizeAnswer(s) {
-  return String(s || "").toLowerCase().replace(/\(.*?\)/g, " ").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+  return String(s || "").toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/\(.*?\)/g, " ")
+    .replace(/[^a-z0-9 ]/g, " ")
+    .replace(/\bmgmt\b/g, "management")
+    .replace(/\bdb\b/g, "database")
+    .replace(/\s+/g, " ").trim();
 }
+const MINOR_WORDS = new Set(["the", "and", "for", "of", "a", "an", "aws", "amazon", "web", "services"]);
+// Trailing nouns that may be present or omitted ("…Management" vs "…Management Role").
+const TRAILING_NOUNS = new Set(["role", "user", "policy", "group", "instance", "bucket", "endpoint", "queue", "table", "cluster", "service", "gateway", "manager", "store"]);
+function coreWords(s) {
+  const words = normalizeAnswer(s).split(" ").filter((w) => w && !MINOR_WORDS.has(w));
+  while (words.length > 1 && TRAILING_NOUNS.has(words[words.length - 1])) words.pop();
+  return words;
+}
+function editDistance(a, b) {
+  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+    dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  }
+  return dp[a.length][b.length];
+}
+function wordMatches(want, gotWords) {
+  return gotWords.some((got) => got === want ||
+    (want.length >= 6 && editDistance(want, got) <= 1) ||
+    (want.length >= 10 && editDistance(want, got) <= 2));
+}
+// Accepts legitimate variants: with/without trailing noun, & vs and, case,
+// extra or missing minor words, common abbreviations, small typos.
+// Every core word of the expected expansion must be present — wrong expansions fail.
 function typeAnswerCorrect(input, full) {
-  const a = normalizeAnswer(input), b = normalizeAnswer(full);
-  if (!a) return false;
-  if (a === b) return true;
-  const keyWords = b.split(" ").filter((w) => w.length > 2 && !["the", "and", "for", "aws", "amazon"].includes(w));
-  const hits = keyWords.filter((w) => a.split(" ").includes(w)).length;
-  return keyWords.length > 0 && hits >= Math.ceil(keyWords.length * 0.8);
+  const got = coreWords(input);
+  const want = coreWords(full);
+  if (!got.length || !want.length) return false;
+  // Typing just the acronym back is not an expansion.
+  if (got.length === 1 && want.length > 1) return false;
+  return want.every((w) => wordMatches(w, got));
 }
 function buildQuestion(item) {
   const g = GLOSSARY_BY_TERM[item.term];
+  if ((item.mode === "full" || item.mode === "type") && !hasExpansion(g)) item = { ...item, mode: "def" };
   const sameGroup = GLOSSARY.filter((x) => x.group === g.group && x.term !== g.term);
   const others = GLOSSARY.filter((x) => x.term !== g.term);
   const distractors = shuffleArr(sameGroup.length >= 3 ? sameGroup : others).slice(0, 3);
@@ -595,12 +724,13 @@ function Arcade({ state, setState }) {
         })}
         {!q.options && phase === "playing" && <div>
           <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={`Full form of ${q.g.term}…`}
-            onKeyDown={(e) => { if (e.key === "Enter" && typed.trim()) answer(typeAnswerCorrect(typed, q.g.full)); }} />
-          <p><button className="primary" disabled={!typed.trim()} onClick={() => answer(typeAnswerCorrect(typed, q.g.full))}>Check</button>{" "}
-          <button onClick={() => answer(false)}>I don't know — teach me</button></p>
+            onKeyDown={(e) => { if (e.key === "Enter" && typed.trim()) { q._typed = typed; answer(typeAnswerCorrect(typed, q.g.full)); } }} />
+          <p><button className="primary" disabled={!typed.trim()} onClick={() => { q._typed = typed; answer(typeAnswerCorrect(typed, q.g.full)); }}>Check</button>{" "}
+          <button onClick={() => { q._typed = typed; answer(false); }}>I don't know — teach me</button></p>
         </div>}
         {phase === "feedback" && <div className={picked ? "ok" : "err"}>
           <p style={{ margin: "4px 0" }}><b>{picked ? "✓ Correct!" : "✗ Not quite — here's the teach:"}</b></p>
+          {q.mode === "type" && <p className="sub" style={{ margin: "4px 0" }}>You typed: “{q._typed?.trim() || "(nothing)"}” · Expected: <b>{q.g.full}</b></p>}
           <p style={{ margin: "4px 0" }}><b>{q.g.term}</b> — {q.g.full}. {q.g.def}</p>
           {q.g.exam && <p className="sub" style={{ margin: "4px 0" }}>🎯 On the exam: {q.g.exam}</p>}
           {!picked && <p className="sub" style={{ margin: "4px 0" }}>This one will resurface tomorrow so it sticks.</p>}

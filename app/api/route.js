@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { withDb, emptyDb, saveDb } from "../../lib/db.js";
 import { FLASHCARDS, QUIZ, SEED_PLAN, PLAN_TOPICS } from "../../lib/content.js";
 import { topicForTask } from "../../lib/resources.js";
-import { GLOSSARY } from "../../lib/glossary.js";
+import { GLOSSARY, GLOSSARY_BY_TERM, hasExpansion } from "../../lib/glossary.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -127,7 +127,11 @@ function pickDailySet(state, userId, today) {
   const rest = terms.filter((t) => state.mastery[t] && state.mastery[t].nextDue > today)
     .sort((a, b) => (state.mastery[a].nextDue < state.mastery[b].nextDue ? -1 : 1));
   const picked = [...due, ...unseen, ...rest].slice(0, 10);
-  state.todaySet = { date: today, items: picked.map((term, i) => ({ term, mode: ARCADE_MODES[i % ARCADE_MODES.length] })), completed: false, score: null, correct: null };
+  state.todaySet = { date: today, items: picked.map((term, i) => {
+    let mode = ARCADE_MODES[i % ARCADE_MODES.length];
+    if (mode !== "def" && !hasExpansion(GLOSSARY_BY_TERM[term])) mode = "def";
+    return { term, mode };
+  }), completed: false, score: null, correct: null };
   return state.todaySet;
 }
 function arcadeSummary(state) {
