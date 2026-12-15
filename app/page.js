@@ -1,8 +1,77 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { DOMAINS, FLASHCARDS, QUIZ, RESOURCES, CHEAT_SHEETS, EXAM_CHECKLIST } from "../lib/content.js";
+import { GLOSSARY, GLOSSARY_GROUPS, GLOSSARY_BY_TERM } from "../lib/glossary.js";
 
 const domainName = (id) => DOMAINS.find((d) => d.id === id)?.name.replace("Design ", "").replace(" Architectures", "") || id;
+
+// Tap/hover any acronym anywhere in the app for its full form + plain-English definition.
+const ALIASES = {
+  "SG": "Security Group (SG)", "SGs": "Security Group (SG)", "Security Group": "Security Group (SG)", "Security Groups": "Security Group (SG)",
+  "security group": "Security Group (SG)", "security groups": "Security Group (SG)",
+  "NACL": "NACL", "NACLs": "NACL", "ACL": "ACL", "VPC": "VPC", "IAM": "IAM", "EC2": "EC2", "S3": "S3", "RDS": "RDS",
+  "AZ": "AZ", "AZs": "AZ", "CIDR": "CIDR", "NAT": "NAT Gateway", "IGW": "IGW", "KMS": "KMS", "SNS": "SNS", "SQS": "SQS",
+  "EBS": "EBS", "EFS": "EFS", "ELB": "ELB", "ALB": "ALB", "NLB": "NLB", "GWLB": "GWLB", "ASG": "ASG", "CDN": "CDN",
+  "DNS": "DNS", "SSL": "SSL / TLS", "TLS": "SSL / TLS", "API": "API", "SDK": "SDK", "CLI": "CLI", "MFA": "MFA",
+  "ARN": "ARN", "OU": "OU", "OUs": "OU", "SCP": "SCP", "SCPs": "SCP", "WAF": "WAF", "OAC": "OAC", "CMK": "CMK",
+  "DR": "DR", "HA": "HA", "RTO": "RTO", "RPO": "RPO", "FIFO": "FIFO", "DLQ": "DLQ", "DAX": "DAX", "GSI": "GSI",
+  "LSI": "LSI", "TTL": "TTL", "EMR": "EMR", "DMS": "DMS", "SCT": "DMS / SCT", "ACM": "ACM", "PII": "PII",
+  "TPS": "TPS", "IOPS": "IOPS", "CPU": "CPU", "RAM": "RAM", "SQL": "SQL", "NoSQL": "NoSQL", "POSIX": "POSIX",
+  "HTTP": "HTTP / HTTPS", "HTTPS": "HTTP / HTTPS", "TCP": "TCP / UDP", "UDP": "TCP / UDP", "XSS": "XSS",
+  "DDoS": "DDoS", "VPN": "VPN", "TGW": "Transit Gateway (TGW)", "ECS": "ECS / EKS / Fargate / ECR",
+  "EKS": "ECS / EKS / Fargate / ECR", "ECR": "ECS / EKS / Fargate / ECR", "Fargate": "ECS / EKS / Fargate / ECR",
+  "HPC": "HPC", "IA": "IA", "ETL": "ETL", "GB": "GB / MB / KB / TB", "MB": "GB / MB / KB / TB",
+  "KB": "GB / MB / KB / TB", "TB": "GB / MB / KB / TB", "AWS": "AWS", "SAA-C03": "SAA-C03",
+  "Lambda": "Lambda", "DynamoDB": "DynamoDB", "CloudFront": "CloudFront", "CloudTrail": "CloudTrail",
+  "CloudWatch": "CloudWatch", "GuardDuty": "GuardDuty", "Inspector": "Inspector", "Macie": "Macie",
+  "Aurora": "Aurora", "Route 53": "Route 53", "ElastiCache": "ElastiCache", "Redshift": "Redshift",
+  "Athena": "Athena", "Kinesis": "Kinesis", "EventBridge": "EventBridge", "Cognito": "Cognito",
+  "Graviton": "Graviton", "Shield": "Shield", "Secrets Manager": "Secrets Manager",
+  "Parameter Store": "Parameter Store", "Trusted Advisor": "Trusted Advisor", "Cost Explorer": "Cost Explorer",
+  "Budgets": "AWS Budgets", "Glacier": "Glacier", "Intelligent-Tiering": "S3 Storage Classes",
+  "Multi-AZ": "Multi-AZ", "read replica": "Read Replica", "read replicas": "Read Replica",
+  "Read Replica": "Read Replica", "Security Hub": "Security Hub", "API Gateway": "API Gateway",
+  "Step Functions": "Step Functions", "PrivateLink": "PrivateLink", "Transit Gateway": "Transit Gateway (TGW)",
+  "Direct Connect": "Direct Connect (DX)", "instance store": "Instance Store",
+  "placement group": "Placement Group", "placement groups": "Placement Group",
+  "Savings Plans": "Savings Plans", "Spot": "Spot Instance", "On-Demand": "On-Demand",
+  "lifecycle": "Lifecycle Policy", "subnet": "Subnet", "subnets": "Subnet",
+  "route table": "Route Table", "route tables": "Route Table",
+  "health check": "Health Check", "health checks": "Health Check",
+  "bucket policy": "Bucket Policy", "root user": "Root User", "access keys": "Access Key",
+  "Region": "Region", "Regions": "Region", "serverless": "Serverless", "Serverless": "Serverless",
+  "latency": "Latency", "throughput": "Throughput", "Pilot Light": "Pilot Light",
+  "Warm Standby": "Warm Standby", "Backup & Restore": "Backup & Restore",
+  "VPC endpoint": "VPC Endpoint", "VPC endpoints": "VPC Endpoint", "gateway endpoint": "VPC Endpoint",
+  "gateway endpoints": "VPC Endpoint", "interface endpoint": "VPC Endpoint", "interface endpoints": "VPC Endpoint",
+  "NAT Gateway": "NAT Gateway", "NAT Gateways": "NAT Gateway", "Redis": "Redis / Memcached",
+  "Memcached": "Redis / Memcached", "Glue": "Glue", "DataSync": "DataSync / Snow Family / Storage Gateway",
+  "Storage Gateway": "DataSync / Snow Family / Storage Gateway", "Snow": "DataSync / Snow Family / Storage Gateway",
+  "Well-Architected": "Well-Architected Framework", "gp3": "gp3 / io2 / st1 / sc1", "gp2": "gp3 / io2 / st1 / sc1",
+  "io2": "gp3 / io2 / st1 / sc1", "st1": "gp3 / io2 / st1 / sc1", "sc1": "gp3 / io2 / st1 / sc1",
+  "HDD": "HDD / SSD", "SSD": "HDD / SSD", "Global Accelerator": "Global Accelerator",
+  "edge location": "Edge Location", "edge locations": "Edge Location", "failover": "Failover",
+  "decoupling": "Decoupling", "decoupled": "Decoupling", "hybrid": "Hybrid", "on-prem": "On-Premises",
+  "encryption": "Encryption at Rest / in Transit", "stateful": "Stateful / Stateless",
+  "stateless": "Stateful / Stateless", "snapshot": "Snapshot", "snapshots": "Snapshot",
+  "partition key": "Partition Key / Sort Key", "sort key": "Partition Key / Sort Key",
+  "cache": "Cache", "caching": "Cache", "container": "Container", "containers": "Container",
+};
+const TERM_RE = new RegExp("\\b(" + Object.keys(ALIASES).sort((a, b) => b.length - a.length)
+  .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|") + ")\\b", "g");
+function TermText({ text }) {
+  if (!text) return null;
+  const parts = String(text).split(TERM_RE);
+  return <>{parts.map((part, i) => {
+    const g = ALIASES[part] ? GLOSSARY_BY_TERM[ALIASES[part]] : null;
+    if (!g) return <span key={i}>{part}</span>;
+    return <span key={i} className="term" tabIndex={0}
+      data-tip={`${g.term} — ${g.full}. ${g.def}`}
+      title={`${g.full} — ${g.def}`}
+      onClick={(e) => { e.stopPropagation(); e.currentTarget.classList.toggle("open"); }}>{part}</span>;
+  })}</>;
+}
+
 async function api(action, payload = {}) {
   const res = await fetch("/api", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, ...payload }) });
   const data = await res.json().catch(() => ({}));
@@ -29,7 +98,7 @@ export default function Page() {
   if (!state?.user) return <Auth onDone={(d) => { setState(d); if (d.claimedSeedPlan) setNotice("Welcome, Admin! Your Dec 27 sprint plan (37 tasks, 21 hrs) has been loaded into your account."); }} />;
 
   const { user, plan, tasks } = state;
-  const tabs = [["dashboard", "Dashboard"], ["plan", "Study Plan"], ["flashcards", "Flashcards"], ["quiz", "Quiz"], ["resources", "Resources"], ["cheats", "Cheat Sheets"], ["history", "My History"]];
+  const tabs = [["dashboard", "Dashboard"], ["plan", "Study Plan"], ["flashcards", "Flashcards"], ["quiz", "Quiz"], ["resources", "Resources"], ["cheats", "Cheat Sheets"], ["glossary", "Glossary"], ["history", "My History"]];
   if (user.isAdmin) tabs.push(["admin", "Admin"]);
 
   return (
@@ -48,10 +117,11 @@ export default function Page() {
       </nav>
       {tab === "dashboard" && <Dashboard state={state} go={setTab} />}
       {tab === "plan" && <Plan state={state} setState={setState} setError={setError} />}
-      {tab === "flashcards" && <Flashcards state={state} setState={setState} />}
-      {tab === "quiz" && <Quiz state={state} setState={setState} />}
+      {tab === "flashcards" && <Flashcards state={state} setState={setState} go={setTab} />}
+      {tab === "quiz" && <Quiz state={state} setState={setState} go={setTab} />}
       {tab === "resources" && <Resources />}
-      {tab === "cheats" && <Cheats />}
+      {tab === "cheats" && <Cheats go={setTab} />}
+      {tab === "glossary" && <Glossary />}
       {tab === "history" && <History state={state} />}
       {tab === "admin" && user.isAdmin && <Admin />}
       <footer>
@@ -127,11 +197,12 @@ function Dashboard({ state, go }) {
         <h3>{today.length ? "Today's tasks" : "Next up"}</h3>
         {(today.length ? today : upcoming).map((t) => (
           <div className="task" key={t.id}><div>
-            <span className={t.done ? "done" : ""}>{t.title}</span>
+            <span className={t.done ? "done" : ""}><TermText text={t.title} /></span>
             <span className="pill">{t.date}</span><span className="pill">{t.minutes} min</span><span className="pill">{domainName(t.domain)}</span>
           </div></div>
         ))}
         {!today.length && !upcoming.length && plan && <p className="sub">Nothing scheduled — check the Study Plan tab.</p>}
+        <p className="sub">New to the acronyms? Tap or hover any underlined term for its full form and a plain-English definition, or open the Glossary tab.</p>
         <p><button onClick={() => go("plan")}>Open study plan</button> <button onClick={() => go("flashcards")}>Review flashcards</button> <button onClick={() => go("quiz")}>Take the quiz</button></p>
       </div>
       <div className="card"><h3>Domain weights</h3>
@@ -186,7 +257,7 @@ function Plan({ state, setState, setError }) {
           {dayTasks.map((t) => (
             <div className="task" key={t.id}>
               <input type="checkbox" checked={t.done} onChange={() => toggle(t)} />
-              <div><span className={t.done ? "done" : ""}>{t.title}</span>
+              <div><span className={t.done ? "done" : ""}><TermText text={t.title} /></span>
                 <span className="pill">{t.minutes} min</span><span className="pill">{domainName(t.domain)}</span></div>
             </div>
           ))}
@@ -196,7 +267,7 @@ function Plan({ state, setState, setError }) {
   );
 }
 
-function Flashcards({ state, setState }) {
+function Flashcards({ state, setState, go }) {
   const cards = useMemo(() => [...FLASHCARDS, ...state.customCards.map((c) => ({ ...c, custom: true }))], [state.customCards]);
   const [idx, setIdx] = useState(0);
   const [flipped, setFlipped] = useState(false);
@@ -233,8 +304,15 @@ function Flashcards({ state, setState }) {
       {card && (
         <div className="card flash" onClick={() => setFlipped(!flipped)}>
           <span className="pill">{domainName(card.domain)}{card.custom ? " · your card" : ""} · {progress[card.id] || "new"}</span>
-          <div className="front">{card.front}</div>
-          {flipped ? <div className="back">{card.back}</div> : <div className="sub">Tap to flip</div>}
+          <div className="front"><TermText text={card.front} /></div>
+          {flipped ? <div className="back">
+            {card.back.split("\n\n").map((para, i) => <p key={i} style={{ margin: "8px 0" }}><TermText text={para} /></p>)}
+            {card.terms?.length > 0 && <div className="keyterms" onClick={(e) => e.stopPropagation()}>
+              <b>Key terms on this card</b>
+              {card.terms.map((t) => { const g = GLOSSARY_BY_TERM[t]; return g ? (
+                <p key={t} style={{ margin: "6px 0" }}><b>{g.term}</b> — {g.full}. {g.def}</p>) : null; })}
+            </div>}
+          </div> : <div className="sub">Tap card to flip · tap any underlined acronym for its definition</div>}
         </div>
       )}
       <div className="row" style={{ justifyContent: "center" }}>
@@ -243,6 +321,7 @@ function Flashcards({ state, setState }) {
         <button className="primary" onClick={() => mark("known")}>I know this ✓</button>
         <button onClick={() => { setFlipped(false); setIdx((i) => i + 1); }}>Next →</button>
       </div>
+      <p className="sub">Every acronym is defined in the <button onClick={() => go && go("glossary")}>Glossary</button> — full forms, plain-English definitions, exam traps.</p>
       <form className="card" onSubmit={addCard}>
         <h3>Add your own card</h3>
         <p className="sub">Your own cards for facts you missed beat any deck.</p>
@@ -258,7 +337,7 @@ function Flashcards({ state, setState }) {
   );
 }
 
-function Quiz({ state, setState }) {
+function Quiz({ state, setState, go }) {
   const [answers, setAnswers] = useState({});
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -274,6 +353,7 @@ function Quiz({ state, setState }) {
   const weak = result ? Object.entries(result.byDomain).sort((a, b) => a[1].correct / a[1].total - b[1].correct / b[1].total)[0] : null;
   return (
     <>
+      <p className="sub">Questions use acronyms like the real exam — tap or hover any underlined term for its full form and definition, or check the <button onClick={() => go && go("glossary")}>Glossary</button>. Explanations after submitting expand everything.</p>
       {result && <div className="card">
         <h3>Score: {result.score}/{result.total} ({Math.round((result.score / result.total) * 100)}%)</h3>
         <div className="grid">{DOMAINS.map((d) => {
@@ -285,14 +365,14 @@ function Quiz({ state, setState }) {
       </div>}
       {QUIZ.map((q, i) => (
         <div className="card" key={q.id}>
-          <p><b>{i + 1}.</b> {q.q} <span className="pill">{domainName(q.domain)}</span></p>
+          <p><b>{i + 1}.</b> <TermText text={q.q} /> <span className="pill">{domainName(q.domain)}</span></p>
           {q.options.map((opt, j) => {
             let cls = "opt";
             if (result) { if (j === q.answer) cls += " correct"; else if (answers[i] === j) cls += " wrong"; }
             else if (answers[i] === j) cls += " picked";
-            return <button key={j} className={cls} disabled={Boolean(result)} onClick={() => setAnswers({ ...answers, [i]: j })}>{String.fromCharCode(65 + j)}. {opt}</button>;
+            return <button key={j} className={cls} disabled={Boolean(result)} onClick={() => setAnswers({ ...answers, [i]: j })}>{String.fromCharCode(65 + j)}. <TermText text={opt} /></button>;
           })}
-          {result && <p className="sub">{answers[i] === q.answer ? "✓ " : "✗ "}{q.why}</p>}
+          {result && <p className="sub">{answers[i] === q.answer ? "✓ " : "✗ "}<TermText text={q.why} /></p>}
         </div>
       ))}
       {!result && <p><button className="primary" disabled={busy || Object.keys(answers).length < QUIZ.length} onClick={submit}>
@@ -308,20 +388,49 @@ function Resources({ compact = false }) {
       <h3>Verified free resources</h3>
       {groups.map((g) => <div key={g}><h4>{g}</h4><ul className="tight">
         {RESOURCES.filter((r) => r.group === g).map((r) => <li key={r.url}>
-          <a href={r.url} target="_blank" rel="noreferrer">{r.name}</a>
-          {!compact && <div className="sub">{r.note}</div>}
+          <a href={r.url} target="_blank" rel="noreferrer"><TermText text={r.name} /></a>
+          {!compact && <div className="sub"><TermText text={r.note} /></div>}
         </li>)}
       </ul></div>)}
     </div>
   );
 }
 
-function Cheats() {
+function Cheats({ go }) {
   return (<>
     {CHEAT_SHEETS.map((s) => <div className="card" key={s.title}><h3>{s.title}</h3>
-      <ul className="tight">{s.lines.map((l) => <li key={l}>{l}</li>)}</ul></div>)}
+      <ul className="tight">{s.lines.map((l) => <li key={l}><TermText text={l} /></li>)}</ul></div>)}
     <div className="card"><h3>Exam-day checklist</h3>
-      <ul className="tight">{EXAM_CHECKLIST.map((l) => <li key={l}>☐ {l}</li>)}</ul></div>
+      <ul className="tight">{EXAM_CHECKLIST.map((l) => <li key={l}>☐ <TermText text={l} /></li>)}</ul></div>
+    <p className="sub">Tap any underlined acronym for its definition, or browse the full <button onClick={() => go && go("glossary")}>Glossary</button>.</p>
+  </>);
+}
+
+
+function Glossary() {
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  const match = (g) => !q || g.term.toLowerCase().includes(q) || g.full.toLowerCase().includes(q) || g.def.toLowerCase().includes(q);
+  const shown = GLOSSARY.filter(match).length;
+  return (<>
+    <div className="card">
+      <h3>Glossary — every acronym, in plain English</h3>
+      <p className="sub">{GLOSSARY.length} terms with full forms and zero-assumed-knowledge definitions, grouped by exam domain. You can also tap or hover any underlined acronym anywhere in the app.</p>
+      <input placeholder="Search terms… e.g. VPC, firewall, queue, cost" value={query} onChange={(e) => setQuery(e.target.value)} />
+      {q && <p className="sub">{shown} matching term{shown === 1 ? "" : "s"}</p>}
+    </div>
+    {GLOSSARY_GROUPS.map((group) => {
+      const terms = GLOSSARY.filter((g) => g.group === group.id && match(g));
+      if (!terms.length) return null;
+      return <div className="card" key={group.id}><h3>{group.name}</h3>
+        {terms.map((g) => <div className="gloss" key={g.term}>
+          <p style={{ margin: "4px 0" }}><b>{g.term}</b> — {g.full}</p>
+          <p className="sub" style={{ margin: "4px 0" }}>{g.def}</p>
+          {g.exam && <p className="sub" style={{ margin: "4px 0" }}>🎯 On the exam: {g.exam}</p>}
+        </div>)}
+      </div>;
+    })}
+    {shown === 0 && <div className="card"><p className="sub">No terms match “{query}”. Try a shorter search.</p></div>}
   </>);
 }
 

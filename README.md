@@ -11,8 +11,9 @@ Built for a 13-day sprint, useful for any timeline. Anyone can register and use 
 
 - **Study-plan generator** — exam date + hours/day + mode (**cram / builder / deep**) → a day-by-day task list with check-offs, weighted to the four exam domains (Secure 30% · Resilient 26% · High-Performing 24% · Cost-Optimized 20%), ending with timed practice exams.
 - **Dashboard** — exam countdown, today's tasks, plan/flashcard/quiz progress.
-- **Flashcards** — 40 cards across all domains (10 each), flip to reveal, mark *known / still learning*, mastery tracking, plus your own custom cards.
-- **Practice quiz** — 24 questions (6 per domain) with explanations, score history, and per-domain weak-spot breakdown.
+- **Flashcards** — 40 cards across all domains (10 each). Front shows the acronym + full form; back gives a plain-English definition, what it does, the exam trap, and key-term definitions. Mark *known / still learning*, mastery tracking, plus your own custom cards.
+- **Glossary** — 160 terms with full forms, zero-assumed-knowledge definitions and exam relevance, searchable and grouped by domain. Every acronym in the app (VPC, NACL, IAM…) is underlined: tap or hover it anywhere for its definition.
+- **Practice quiz** — 24 questions (6 per domain) written exam-realistically (acronyms included, tap any for its definition) with teaching explanations that expand every acronym, score history, and per-domain weak-spot breakdown.
 - **Cheat sheets** — must-know traps, the which-service map, numbers to memorize, and an exam-day checklist.
 - **Verified free resources** — freeCodeCamp full course, AWS Skill Builder free 20-question official set, Tutorials Dojo free sampler + cheat sheets, Anki SAA-C03 deck, official exam guide.
 - **Accounts** — register with name/email/password, get a unique learner ID (`SAA-0001`, …), 30-day sign-in, per-user private history across phone and laptop.
