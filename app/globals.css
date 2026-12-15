@@ -39,3 +39,6 @@ footer{color:var(--muted);font-size:13px;margin-top:36px;line-height:1.6}
 .gloss{border-bottom:1px solid var(--border);padding:10px 0}
 .gloss:last-child{border-bottom:none}
 .flash .back{text-align:left;max-width:760px}
+details.learn{margin:6px 0 2px}
+details.learn summary{cursor:pointer;color:var(--accent2);font-size:14px}
+details.learn ul{margin:6px 0}

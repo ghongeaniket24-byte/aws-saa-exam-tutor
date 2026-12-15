@@ -1,0 +1,14 @@
+{
+  "name": "AWS SAA-C03 Exam Tutor",
+  "short_name": "SAA Tutor",
+  "description": "Free AWS Certified Solutions Architect – Associate tutor: study plans, flashcards, Acronym Arcade daily game, practice quiz, glossary and cheat sheets.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b1220",
+  "theme_color": "#0b1220",
+  "icons": [
+    { "src": "/icon", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/apple-icon", "sizes": "180x180", "type": "image/png", "purpose": "any" }
+  ]
+}

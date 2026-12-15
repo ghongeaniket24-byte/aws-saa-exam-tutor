@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { withDb, emptyDb, saveDb } from "../../lib/db.js";
 import { FLASHCARDS, QUIZ, SEED_PLAN, PLAN_TOPICS } from "../../lib/content.js";
+import { topicForTask } from "../../lib/resources.js";
+import { GLOSSARY } from "../../lib/glossary.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -55,7 +57,7 @@ function claimSeedPlan(db, user) {
   const plan = { id: uid(), userId: user.id, examDate: SEED_PLAN.examDate, hoursPerDay: SEED_PLAN.hoursPerDay, mode: SEED_PLAN.mode, seeded: true, createdAt: now() };
   db.plans.push(plan);
   for (const t of SEED_PLAN.tasks) {
-    db.tasks.push({ id: uid(), planId: plan.id, userId: user.id, date: t.date, title: t.title, minutes: t.minutes, domain: t.domain, done: false, doneAt: null });
+    db.tasks.push({ id: uid(), planId: plan.id, userId: user.id, date: t.date, title: t.title, minutes: t.minutes, domain: t.domain, topic: topicForTask(t), done: false, doneAt: null });
   }
   db.meta.seedClaimedBy = user.id;
   logEvent(db, user.id, "seed_plan_claimed", `${SEED_PLAN.tasks.length} tasks, exam ${SEED_PLAN.examDate}`);
@@ -71,7 +73,7 @@ function generatePlan(db, user, { examDate, hoursPerDay, mode }) {
   db.plans.push(plan);
   const tasks = [];
   const add = (date, title, minutes, domain) => {
-    const t = { id: uid(), planId: plan.id, userId: user.id, date, title, minutes, domain, done: false, doneAt: null };
+    const t = { id: uid(), planId: plan.id, userId: user.id, date, title, minutes, domain, topic: topicForTask({ title }), done: false, doneAt: null };
     db.tasks.push(t); tasks.push(t);
   };
   const iso = (d) => d.toISOString().slice(0, 10);
@@ -98,6 +100,48 @@ function generatePlan(db, user, { examDate, hoursPerDay, mode }) {
   return { plan, tasks };
 }
 
+
+// ---- Acronym Arcade: daily 10 terms, Leitner spaced repetition, streaks ----
+const BOX_DAYS = [1, 2, 4, 7, 14, 30]; // days until a term resurfaces, by mastery box 0..5
+const ARCADE_MODES = ["full", "def", "full", "type", "def", "full", "def", "type", "full", "def"];
+function arcadeState(db, userId) {
+  db.arcade = db.arcade || {};
+  if (!db.arcade[userId]) db.arcade[userId] = { mastery: {}, streak: 0, bestStreak: 0, lastPlayedDate: null, totalScore: 0, history: [], todaySet: null };
+  return db.arcade[userId];
+}
+function seededShuffle(arr, seedStr) {
+  let h = 2166136261;
+  for (const ch of seedStr) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619); }
+  const rand = () => { h = Math.imul(h ^ (h >>> 15), 2246822519); h ^= h >>> 13; return ((h >>> 0) % 100000) / 100000; };
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+function addDays(iso, days) { const d = new Date(iso + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); }
+function pickDailySet(state, userId, today) {
+  if (state.todaySet?.date === today) return state.todaySet;
+  const terms = GLOSSARY.map((g) => g.term);
+  const due = terms.filter((t) => state.mastery[t] && state.mastery[t].nextDue <= today)
+    .sort((a, b) => state.mastery[a].box - state.mastery[b].box);
+  const unseen = seededShuffle(terms.filter((t) => !state.mastery[t]), userId + today);
+  const rest = terms.filter((t) => state.mastery[t] && state.mastery[t].nextDue > today)
+    .sort((a, b) => (state.mastery[a].nextDue < state.mastery[b].nextDue ? -1 : 1));
+  const picked = [...due, ...unseen, ...rest].slice(0, 10);
+  state.todaySet = { date: today, items: picked.map((term, i) => ({ term, mode: ARCADE_MODES[i % ARCADE_MODES.length] })), completed: false, score: null, correct: null };
+  return state.todaySet;
+}
+function arcadeSummary(state) {
+  const boxes = Object.values(state.mastery);
+  return {
+    streak: state.streak, bestStreak: state.bestStreak, totalScore: state.totalScore,
+    lastPlayedDate: state.lastPlayedDate,
+    mastered: boxes.filter((m) => m.box >= 4).length,
+    learning: boxes.filter((m) => m.box < 4).length,
+    seen: boxes.length, glossaryTotal: GLOSSARY.length,
+    history: state.history.slice(-7),
+  };
+}
+
 function userState(db, user) {
   const plans = db.plans.filter((p) => p.userId === user.id);
   const plan = plans[plans.length - 1] || null;
@@ -110,6 +154,7 @@ function userState(db, user) {
     customCards: db.customCards.filter((c) => c.userId === user.id),
     quizAttempts: db.quizAttempts.filter((q) => q.userId === user.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     events: db.events.filter((e) => e.userId === user.id).slice(-50).reverse(),
+    arcade: arcadeSummary(arcadeState(db, user.id)),
   };
 }
 
@@ -269,6 +314,50 @@ export async function POST(req) {
           db.quizAttempts.push(attempt);
           logEvent(db, me.id, "quiz_submitted", `${score}/${QUIZ.length}`);
           return NextResponse.json({ ok: true, attempt });
+        }
+
+        case "getArcade": {
+          requireAuth();
+          const today = /^\d{4}-\d{2}-\d{2}$/.test(body.date || "") ? body.date : now().slice(0, 10);
+          const state = arcadeState(db, me.id);
+          const todaySet = pickDailySet(state, me.id, today);
+          return NextResponse.json({ ok: true, todaySet, summary: arcadeSummary(state) });
+        }
+        case "submitArcade": {
+          requireAuth();
+          const today = /^\d{4}-\d{2}-\d{2}$/.test(body.date || "") ? body.date : now().slice(0, 10);
+          const state = arcadeState(db, me.id);
+          const todaySet = pickDailySet(state, me.id, today);
+          if (todaySet.completed) return NextResponse.json({ ok: true, todaySet, summary: arcadeSummary(state), alreadyCompleted: true });
+          const results = Array.isArray(body.results) ? body.results : [];
+          const valid = new Set(todaySet.items.map((i) => i.term));
+          let score = 0, correct = 0;
+          for (const r of results) {
+            if (!valid.has(r.term)) continue;
+            const m = state.mastery[r.term] || { box: 0, seen: 0, correct: 0, nextDue: today };
+            m.seen++;
+            if (r.correct) { m.correct++; correct++; score += r.mode === "type" ? 20 : 10; m.box = Math.min(5, m.box + 1); }
+            else { m.box = 0; }
+            m.nextDue = addDays(today, BOX_DAYS[m.box]);
+            state.mastery[r.term] = m;
+          }
+          todaySet.completed = true; todaySet.score = score; todaySet.correct = correct;
+          if (state.lastPlayedDate === addDays(today, -1)) state.streak += 1;
+          else if (state.lastPlayedDate !== today) state.streak = 1;
+          state.bestStreak = Math.max(state.bestStreak, state.streak);
+          state.lastPlayedDate = today;
+          state.totalScore += score;
+          state.history.push({ date: today, score, correct, total: todaySet.items.length });
+          logEvent(db, me.id, "arcade_played", `${correct}/${todaySet.items.length} correct, ${score} pts, streak ${state.streak}`);
+          return NextResponse.json({ ok: true, todaySet, summary: arcadeSummary(state) });
+        }
+        case "arcadeMatch": {
+          requireAuth();
+          const state = arcadeState(db, me.id);
+          const bonus = 30;
+          state.totalScore += bonus;
+          logEvent(db, me.id, "arcade_match", `match-pairs completed in ${Math.max(0, Math.round(Number(body.seconds) || 0))}s, +${bonus} pts`);
+          return NextResponse.json({ ok: true, bonus, summary: arcadeSummary(state) });
         }
         case "admin": {
           requireAuth();

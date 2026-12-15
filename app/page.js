@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { DOMAINS, FLASHCARDS, QUIZ, RESOURCES, CHEAT_SHEETS, EXAM_CHECKLIST } from "../lib/content.js";
 import { GLOSSARY, GLOSSARY_GROUPS, GLOSSARY_BY_TERM } from "../lib/glossary.js";
+import { TOPIC_RESOURCES, topicForTask, CARD_TOPICS, QUIZ_TOPICS } from "../lib/resources.js";
 
 const domainName = (id) => DOMAINS.find((d) => d.id === id)?.name.replace("Design ", "").replace(" Architectures", "") || id;
 
@@ -98,7 +99,7 @@ export default function Page() {
   if (!state?.user) return <Auth onDone={(d) => { setState(d); if (d.claimedSeedPlan) setNotice("Welcome, Admin! Your Dec 27 sprint plan (37 tasks, 21 hrs) has been loaded into your account."); }} />;
 
   const { user, plan, tasks } = state;
-  const tabs = [["dashboard", "Dashboard"], ["plan", "Study Plan"], ["flashcards", "Flashcards"], ["quiz", "Quiz"], ["resources", "Resources"], ["cheats", "Cheat Sheets"], ["glossary", "Glossary"], ["history", "My History"]];
+  const tabs = [["dashboard", "Dashboard"], ["plan", "Study Plan"], ["flashcards", "Flashcards"], ["arcade", "🎮 Arcade"], ["quiz", "Quiz"], ["resources", "Resources"], ["cheats", "Cheat Sheets"], ["glossary", "Glossary"], ["history", "My History"]];
   if (user.isAdmin) tabs.push(["admin", "Admin"]);
 
   return (
@@ -118,6 +119,7 @@ export default function Page() {
       {tab === "dashboard" && <Dashboard state={state} go={setTab} />}
       {tab === "plan" && <Plan state={state} setState={setState} setError={setError} />}
       {tab === "flashcards" && <Flashcards state={state} setState={setState} go={setTab} />}
+      {tab === "arcade" && <Arcade state={state} setState={setState} />}
       {tab === "quiz" && <Quiz state={state} setState={setState} go={setTab} />}
       {tab === "resources" && <Resources />}
       {tab === "cheats" && <Cheats go={setTab} />}
@@ -129,6 +131,23 @@ export default function Page() {
         Secure 30% · Resilient 26% · High-Performing 24% · Cost-Optimized 20%.
       </footer>
     </div>
+  );
+}
+
+
+// Expandable "Learn this" resource links for a topic.
+function LearnLinks({ topicKey, label = "📚 Learn this — where to study it" }) {
+  const topic = topicKey ? TOPIC_RESOURCES[topicKey] : null;
+  if (!topic) return null;
+  return (
+    <details className="learn" onClick={(e) => e.stopPropagation()}>
+      <summary>{label}</summary>
+      <ul className="tight">
+        {topic.links.map((l) => <li key={l.url}>
+          <a href={l.url} target="_blank" rel="noreferrer">{l.name}</a> <span className="pill">{l.kind}</span>
+        </li>)}
+      </ul>
+    </details>
   );
 }
 
@@ -199,6 +218,7 @@ function Dashboard({ state, go }) {
           <div className="task" key={t.id}><div>
             <span className={t.done ? "done" : ""}><TermText text={t.title} /></span>
             <span className="pill">{t.date}</span><span className="pill">{t.minutes} min</span><span className="pill">{domainName(t.domain)}</span>
+            <LearnLinks topicKey={topicForTask(t)} />
           </div></div>
         ))}
         {!today.length && !upcoming.length && plan && <p className="sub">Nothing scheduled — check the Study Plan tab.</p>}
@@ -258,7 +278,8 @@ function Plan({ state, setState, setError }) {
             <div className="task" key={t.id}>
               <input type="checkbox" checked={t.done} onChange={() => toggle(t)} />
               <div><span className={t.done ? "done" : ""}><TermText text={t.title} /></span>
-                <span className="pill">{t.minutes} min</span><span className="pill">{domainName(t.domain)}</span></div>
+                <span className="pill">{t.minutes} min</span><span className="pill">{domainName(t.domain)}</span>
+                <LearnLinks topicKey={topicForTask(t)} /></div>
             </div>
           ))}
         </div>
@@ -307,6 +328,7 @@ function Flashcards({ state, setState, go }) {
           <div className="front"><TermText text={card.front} /></div>
           {flipped ? <div className="back">
             {card.back.split("\n\n").map((para, i) => <p key={i} style={{ margin: "8px 0" }}><TermText text={para} /></p>)}
+            {!card.custom && <LearnLinks topicKey={CARD_TOPICS[Number(card.id.slice(2)) - 1]} label="📚 Learn this topic — docs & cheat sheets" />}
             {card.terms?.length > 0 && <div className="keyterms" onClick={(e) => e.stopPropagation()}>
               <b>Key terms on this card</b>
               {card.terms.map((t) => { const g = GLOSSARY_BY_TERM[t]; return g ? (
@@ -372,7 +394,8 @@ function Quiz({ state, setState, go }) {
             else if (answers[i] === j) cls += " picked";
             return <button key={j} className={cls} disabled={Boolean(result)} onClick={() => setAnswers({ ...answers, [i]: j })}>{String.fromCharCode(65 + j)}. <TermText text={opt} /></button>;
           })}
-          {result && <p className="sub">{answers[i] === q.answer ? "✓ " : "✗ "}<TermText text={q.why} /></p>}
+          {result && <><p className="sub">{answers[i] === q.answer ? "✓ " : "✗ "}<TermText text={q.why} /></p>
+          <LearnLinks topicKey={QUIZ_TOPICS[i]} label="📚 Learn this topic — docs & cheat sheets" /></>}
         </div>
       ))}
       {!result && <p><button className="primary" disabled={busy || Object.keys(answers).length < QUIZ.length} onClick={submit}>
@@ -383,17 +406,44 @@ function Quiz({ state, setState, go }) {
 
 function Resources({ compact = false }) {
   const groups = [...new Set(RESOURCES.map((r) => r.group))];
-  return (
+  if (compact) return (
     <div className="card">
       <h3>Verified free resources</h3>
       {groups.map((g) => <div key={g}><h4>{g}</h4><ul className="tight">
         {RESOURCES.filter((r) => r.group === g).map((r) => <li key={r.url}>
           <a href={r.url} target="_blank" rel="noreferrer"><TermText text={r.name} /></a>
-          {!compact && <div className="sub"><TermText text={r.note} /></div>}
         </li>)}
       </ul></div>)}
     </div>
   );
+  return (<>
+    <div className="card">
+      <h3>Learn by topic — organized by exam domain</h3>
+      <p className="sub">Every plan task, flashcard and quiz question links here too (expand “📚 Learn this” on the task). All links are free; AWS docs need no login.</p>
+    </div>
+    {DOMAINS.map((d) => {
+      const topics = Object.entries(TOPIC_RESOURCES).filter(([, t]) => t.domain === d.id);
+      if (!topics.length) return null;
+      return <div className="card" key={d.id}>
+        <h3>{d.name} ({d.weight}%)</h3>
+        {topics.map(([key, t]) => <div className="gloss" key={key}>
+          <p style={{ margin: "4px 0" }}><b><TermText text={t.label} /></b></p>
+          <ul className="tight">{t.links.map((l) => <li key={l.url}>
+            <a href={l.url} target="_blank" rel="noreferrer">{l.name}</a> <span className="pill">{l.kind}</span>
+          </li>)}</ul>
+        </div>)}
+      </div>;
+    })}
+    <div className="card">
+      <h3>General free resources</h3>
+      {groups.map((g) => <div key={g}><h4>{g}</h4><ul className="tight">
+        {RESOURCES.filter((r) => r.group === g).map((r) => <li key={r.url}>
+          <a href={r.url} target="_blank" rel="noreferrer"><TermText text={r.name} /></a>
+          <div className="sub"><TermText text={r.note} /></div>
+        </li>)}
+      </ul></div>)}
+    </div>
+  </>);
 }
 
 function Cheats({ go }) {
@@ -404,6 +454,172 @@ function Cheats({ go }) {
       <ul className="tight">{EXAM_CHECKLIST.map((l) => <li key={l}>☐ <TermText text={l} /></li>)}</ul></div>
     <p className="sub">Tap any underlined acronym for its definition, or browse the full <button onClick={() => go && go("glossary")}>Glossary</button>.</p>
   </>);
+}
+
+
+
+function shuffleArr(a) { const x = [...a]; for (let i = x.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [x[i], x[j]] = [x[j], x[i]]; } return x; }
+function normalizeAnswer(s) {
+  return String(s || "").toLowerCase().replace(/\(.*?\)/g, " ").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+}
+function typeAnswerCorrect(input, full) {
+  const a = normalizeAnswer(input), b = normalizeAnswer(full);
+  if (!a) return false;
+  if (a === b) return true;
+  const keyWords = b.split(" ").filter((w) => w.length > 2 && !["the", "and", "for", "aws", "amazon"].includes(w));
+  const hits = keyWords.filter((w) => a.split(" ").includes(w)).length;
+  return keyWords.length > 0 && hits >= Math.ceil(keyWords.length * 0.8);
+}
+function buildQuestion(item) {
+  const g = GLOSSARY_BY_TERM[item.term];
+  const sameGroup = GLOSSARY.filter((x) => x.group === g.group && x.term !== g.term);
+  const others = GLOSSARY.filter((x) => x.term !== g.term);
+  const distractors = shuffleArr(sameGroup.length >= 3 ? sameGroup : others).slice(0, 3);
+  if (item.mode === "full") return { ...item, g, prompt: `What does ${g.term} stand for?`, options: shuffleArr([g, ...distractors]).map((x) => ({ label: x.full, correct: x.term === g.term })) };
+  if (item.mode === "def") return { ...item, g, prompt: g.def, options: shuffleArr([g, ...distractors]).map((x) => ({ label: x.term, correct: x.term === g.term })) };
+  return { ...item, g, prompt: `Type the full form of ${g.term} (hard mode — spelling roughly counts)`, options: null };
+}
+
+function Arcade({ state, setState }) {
+  const [data, setData] = useState(null); // {todaySet, summary}
+  const [phase, setPhase] = useState("loading"); // loading | playing | feedback | done | match
+  const [questions, setQuestions] = useState([]);
+  const [idx, setIdx] = useState(0);
+  const [results, setResults] = useState([]);
+  const [picked, setPicked] = useState(null);
+  const [typed, setTyped] = useState("");
+  const [error, setError] = useState("");
+  const [practice, setPractice] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const d = await api("getArcade", { date: todayIso() });
+      setData(d);
+      setPhase(d.todaySet.completed ? "done" : "ready");
+    } catch (e) { setError(e.message); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const start = (items, isPractice) => {
+    setQuestions(items.map(buildQuestion)); setIdx(0); setResults([]); setPicked(null); setTyped("");
+    setPractice(isPractice); setPhase("playing");
+  };
+  const answer = (correct) => {
+    const q = questions[idx];
+    setResults([...results, { term: q.term, mode: q.mode, correct }]);
+    setPicked(correct); setPhase("feedback");
+  };
+  const next = async () => {
+    setPicked(null); setTyped("");
+    if (idx + 1 < questions.length) { setIdx(idx + 1); setPhase("playing"); return; }
+    if (practice) { setPhase("done"); load(); return; }
+    try {
+      const d = await api("submitArcade", { date: todayIso(), results });
+      setData(d); setPhase("done");
+      if (state && setState) setState({ ...state, arcade: d.summary });
+    } catch (e) { setError(e.message); setPhase("done"); }
+  };
+
+  if (error) return <div className="err">{error}</div>;
+  if (!data) return <p>Loading Acronym Arcade…</p>;
+  const s = data.summary;
+  const correctCount = results.filter((r) => r.correct).length;
+
+  return (<>
+    <div className="grid">
+      <div className="stat"><b>🔥 {s.streak}</b><span>day streak (best {s.bestStreak})</span></div>
+      <div className="stat"><b>{s.totalScore}</b><span>total points</span></div>
+      <div className="stat"><b>{s.mastered}</b><span>terms mastered</span></div>
+      <div className="stat"><b>{s.seen}/{s.glossaryTotal}</b><span>terms seen so far</span></div>
+    </div>
+
+    {phase === "ready" && <div className="card">
+      <h3>🎮 Acronym Arcade — today's 10</h3>
+      <p className="sub">Two to three minutes. Mixed modes: pick the full form, pick the acronym from its definition, and type-the-full-form hard mode. Terms you miss come back sooner; mastered terms fade away. Wrong answers always teach — you'll see the full form and definition either way.</p>
+      <p><button className="primary" onClick={() => start(data.todaySet.items, false)}>Play today's 10</button>{" "}
+      <button onClick={() => setPhase("match")}>🧩 Match-pairs mini-game</button></p>
+    </div>}
+
+    {(phase === "playing" || phase === "feedback") && questions[idx] && (() => {
+      const q = questions[idx];
+      return <div className="card">
+        <div className="row" style={{ justifyContent: "space-between" }}>
+          <b>{practice ? "Practice round" : "Daily challenge"} · {idx + 1}/{questions.length}</b>
+          <span className="pill">{q.mode === "full" ? "pick the full form" : q.mode === "def" ? "which acronym is this?" : "hard mode: type it"} · {q.mode === "type" ? 20 : 10} pts</span>
+        </div>
+        <div className="bar" style={{ margin: "10px 0" }}><i style={{ width: `${(idx / questions.length) * 100}%` }} /></div>
+        <p style={{ fontSize: 18 }}><TermText text={q.prompt} /></p>
+        {q.options && q.options.map((o, j) => {
+          let cls = "opt";
+          if (phase === "feedback") { if (o.correct) cls += " correct"; else if (picked === false && o.label === q._pickedLabel) cls += " wrong"; }
+          return <button key={j} className={cls} disabled={phase === "feedback"}
+            onClick={() => { q._pickedLabel = o.label; answer(o.correct); }}>{o.label}</button>;
+        })}
+        {!q.options && phase === "playing" && <div>
+          <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={`Full form of ${q.g.term}…`}
+            onKeyDown={(e) => { if (e.key === "Enter" && typed.trim()) answer(typeAnswerCorrect(typed, q.g.full)); }} />
+          <p><button className="primary" disabled={!typed.trim()} onClick={() => answer(typeAnswerCorrect(typed, q.g.full))}>Check</button>{" "}
+          <button onClick={() => answer(false)}>I don't know — teach me</button></p>
+        </div>}
+        {phase === "feedback" && <div className={picked ? "ok" : "err"}>
+          <p style={{ margin: "4px 0" }}><b>{picked ? "✓ Correct!" : "✗ Not quite — here's the teach:"}</b></p>
+          <p style={{ margin: "4px 0" }}><b>{q.g.term}</b> — {q.g.full}. {q.g.def}</p>
+          {q.g.exam && <p className="sub" style={{ margin: "4px 0" }}>🎯 On the exam: {q.g.exam}</p>}
+          {!picked && <p className="sub" style={{ margin: "4px 0" }}>This one will resurface tomorrow so it sticks.</p>}
+          <p><button className="primary" onClick={next}>{idx + 1 < questions.length ? "Next →" : "Finish"}</button></p>
+        </div>}
+      </div>;
+    })()}
+
+    {phase === "done" && <div className="card">
+      <h3>{data.todaySet.completed ? `✅ Today's 10 done — ${data.todaySet.correct}/10 correct, ${data.todaySet.score} pts` : `Round done — ${correctCount}/${questions.length} correct`}</h3>
+      <p className="sub">🔥 {s.streak}-day streak · {s.mastered} mastered · {s.learning} still learning. Missed terms resurface tomorrow; mastered ones fade to weekly, then monthly. Come back tomorrow for the next 10.</p>
+      {s.history.length > 0 && <p className="sub">Last sessions: {s.history.map((h) => `${h.date.slice(5)}: ${h.correct}/${h.total}`).join(" · ")}</p>}
+      <p><button onClick={() => setPhase("match")}>🧩 Match-pairs mini-game (+30 pts)</button>{" "}
+      <button onClick={() => start(shuffleArr(GLOSSARY).slice(0, 10).map((g, i) => ({ term: g.term, mode: ["full", "def", "type"][i % 3] })), true)}>Practice round (no streak impact)</button></p>
+    </div>}
+
+    {phase === "match" && <MatchPairs onDone={() => { setPhase(data.todaySet.completed ? "done" : "ready"); load(); }} />}
+  </>);
+}
+
+function MatchPairs({ onDone }) {
+  const [pairs] = useState(() => shuffleArr(GLOSSARY).slice(0, 6));
+  const [rights] = useState(() => shuffleArr(pairs));
+  const [selLeft, setSelLeft] = useState(null);
+  const [matched, setMatched] = useState([]);
+  const [wrong, setWrong] = useState(null);
+  const [mistakes, setMistakes] = useState(0);
+  const [startedAt] = useState(Date.now());
+  const [finished, setFinished] = useState(null);
+  const pickRight = async (g) => {
+    if (!selLeft || matched.includes(g.term)) return;
+    if (selLeft === g.term) {
+      const nowMatched = [...matched, g.term];
+      setMatched(nowMatched); setSelLeft(null); setWrong(null);
+      if (nowMatched.length === pairs.length) {
+        const seconds = Math.round((Date.now() - startedAt) / 1000);
+        try { await api("arcadeMatch", { seconds }); } catch {}
+        setFinished(seconds);
+      }
+    } else { setMistakes(mistakes + 1); setWrong(g.term); }
+  };
+  return <div className="card">
+    <h3>🧩 Match the acronym to its full form</h3>
+    <p className="sub">Tap an acronym, then its full form. {matched.length}/6 matched · {mistakes} mistakes</p>
+    <div className="grid" style={{ gridTemplateColumns: "1fr 1.6fr" }}>
+      <div>{pairs.map((g) => <button key={g.term} className="opt"
+        style={matched.includes(g.term) ? { borderColor: "var(--good)", opacity: .55 } : selLeft === g.term ? { borderColor: "var(--accent)" } : {}}
+        disabled={matched.includes(g.term)} onClick={() => setSelLeft(g.term)}>{g.term}{matched.includes(g.term) ? " ✓" : ""}</button>)}</div>
+      <div>{rights.map((g) => <button key={g.term} className="opt"
+        style={matched.includes(g.term) ? { borderColor: "var(--good)", opacity: .55 } : wrong === g.term ? { borderColor: "var(--bad)" } : {}}
+        disabled={matched.includes(g.term)} onClick={() => pickRight(g)}>{g.full}</button>)}</div>
+    </div>
+    {finished !== null && <div className="ok"><b>🎉 All matched in {finished}s with {mistakes} mistakes — +30 pts!</b>
+      {pairs.map((g) => <p key={g.term} className="sub" style={{ margin: "4px 0" }}><b>{g.term}</b> — {g.full}. {g.def}</p>)}
+    </div>}
+    <p><button onClick={onDone}>← Back to Arcade</button></p>
+  </div>;
 }
 
 
