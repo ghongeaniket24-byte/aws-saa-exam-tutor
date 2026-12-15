@@ -1,7 +1,7 @@
 "use client";
-import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import { createContext, Fragment, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { DOMAINS, FLASHCARDS, QUIZ, RESOURCES, CHEAT_SHEETS, EXAM_CHECKLIST } from "../lib/content.js";
-import { GLOSSARY, GLOSSARY_GROUPS, GLOSSARY_BY_TERM, hasExpansion } from "../lib/glossary.js";
+import { GLOSSARY, GLOSSARY_GROUPS, GLOSSARY_BY_TERM, hasExpansion, isTypeable, matchLabel } from "../lib/glossary.js";
 import { TOPIC_RESOURCES, topicForTask, CARD_TOPICS, QUIZ_TOPICS } from "../lib/resources.js";
 
 const domainName = (id) => DOMAINS.find((d) => d.id === id)?.name.replace("Design ", "").replace(" Architectures", "") || id;
@@ -152,7 +152,7 @@ function TermSpan({ part, g }) {
       onPointerLeave={(e) => { if (e.pointerType === "mouse") tip?.unhover(id); }}
       onFocus={(e) => { if (e.currentTarget.matches(":focus-visible")) tip?.hover(id, g, e.currentTarget); }}
       onBlur={() => tip?.unhover(id)}
-      onClick={(e) => { e.stopPropagation(); tip?.toggle(id, g, e.currentTarget); }}
+      onClick={(e) => { e.preventDefault(); e.stopPropagation(); tip?.toggle(id, g, e.currentTarget); }}
       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); tip?.toggle(id, g, e.currentTarget); } }}>
       {part}
     </span>
@@ -302,7 +302,7 @@ function Auth({ onDone }) {
     <div className="wrap" style={{ maxWidth: 560 }}>
       <header className="top"><div>
         <div className="logo">AWS <span>SAA-C03</span> Exam Tutor</div>
-        <div className="sub">Free study plan, flashcards, practice quiz, cheat sheets and verified resources for the AWS Certified Solutions Architect – Associate exam. No account needed to look — create one to save your progress.</div>
+        <div className="sub">Free study plan, flashcards, practice quiz, cheat sheets and verified resources for the AWS Certified Solutions Architect – Associate exam. Create a free account to save your progress — resources below are free to browse.</div>
       </div></header>
       <div className="grid">
         <div className="stat"><b>40</b><span>flashcards across all 4 domains</span></div>
@@ -341,7 +341,7 @@ function Dashboard({ state, go }) {
       <div className="grid">
         <div className="stat"><b>{plan ? `${daysLeft}` : "—"}</b><span>days to exam{plan ? ` (${plan.examDate})` : ""}</span></div>
         <div className="stat"><b>{done}/{tasks.length}</b><span>plan tasks complete</span></div>
-        <div className="stat"><b>{known}/40</b><span>flashcards mastered</span></div>
+        <div className="stat"><b>{known}/{40 + (state.customCards?.length || 0)}</b><span>flashcards mastered</span></div>
         <div className="stat"><b>{best !== null ? `${best}%` : "—"}</b><span>best quiz score</span></div>
       </div>
       {tasks.length > 0 && <div className="card"><div className="bar"><i style={{ width: `${tasks.length ? (done / tasks.length) * 100 : 0}%` }} /></div>
@@ -380,7 +380,7 @@ function Plan({ state, setState, setError }) {
   const create = async (e) => {
     e.preventDefault(); setBusy(true); setError("");
     try {
-      const d = await api("createPlan", form);
+      const d = await api("createPlan", { ...form, today: todayIso() });
       setState({ ...state, plan: d.plan, tasks: d.tasks });
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
@@ -394,7 +394,7 @@ function Plan({ state, setState, setError }) {
       <form className="card" onSubmit={create}>
         <h3>{plan ? "Generate a new plan" : "Build your study plan"}</h3>
         <div className="grid">
-          <div><label>Exam date</label><input required type="date" value={form.examDate} onChange={(e) => setForm({ ...form, examDate: e.target.value })} /></div>
+          <div><label>Exam date</label><input required type="date" min={todayIso()} value={form.examDate} onChange={(e) => setForm({ ...form, examDate: e.target.value })} /></div>
           <div><label>Hours per day</label><input required type="number" step="0.25" min="0.25" max="12" value={form.hoursPerDay} onChange={(e) => setForm({ ...form, hoursPerDay: Number(e.target.value) })} /></div>
           <div><label>Mode</label><select value={form.mode} onChange={(e) => setForm({ ...form, mode: e.target.value })}>
             <option value="cram">Cram — exam-heavy, last-minute</option>
@@ -432,9 +432,10 @@ function Flashcards({ state, setState, go }) {
   const [form, setForm] = useState({ front: "", back: "", domain: "secure" });
   const progress = Object.fromEntries(state.flashcardProgress.map((f) => [f.cardId, f.status]));
   const visible = cards.filter((c) => filter === "all" || c.domain === filter);
-  const card = visible[idx % Math.max(1, visible.length)];
+  const card = visible.length ? visible[((idx % visible.length) + visible.length) % visible.length] : null;
   const known = state.flashcardProgress.filter((f) => f.status === "known").length;
   const mark = async (status) => {
+    if (!card) return;
     await api("markCard", { cardId: card.id, status });
     const rest = state.flashcardProgress.filter((f) => f.cardId !== card.id);
     setState({ ...state, flashcardProgress: [...rest, { cardId: card.id, status }] });
@@ -622,7 +623,7 @@ function editDistance(a, b) {
 }
 function wordMatches(want, gotWords) {
   return gotWords.some((got) => got === want ||
-    (want.length >= 6 && editDistance(want, got) <= 1) ||
+    (want.length >= 5 && editDistance(want, got) <= 1) ||
     (want.length >= 10 && editDistance(want, got) <= 2));
 }
 // Accepts legitimate variants: with/without trailing noun, & vs and, case,
@@ -636,14 +637,36 @@ function typeAnswerCorrect(input, full) {
   if (got.length === 1 && want.length > 1) return false;
   return want.every((w) => wordMatches(w, got));
 }
+// Strip "(IAM)"-style parentheticals so an option can't be spotted by
+// containing the acronym from the question.
+const displayFull = (full) => String(full).replace(/\s*\([A-Z][A-Z0-9]{1,}\)/g, "").trim();
+// Redact the answer term from a definition prompt ("like a pilot light…").
+function redactTerm(text, term) {
+  const esc = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return String(text).replace(new RegExp("\\b" + esc + "\\b", "gi"), "____");
+}
 function buildQuestion(item) {
   const g = GLOSSARY_BY_TERM[item.term];
-  if ((item.mode === "full" || item.mode === "type") && !hasExpansion(g)) item = { ...item, mode: "def" };
-  const sameGroup = GLOSSARY.filter((x) => x.group === g.group && x.term !== g.term);
-  const others = GLOSSARY.filter((x) => x.term !== g.term);
-  const distractors = shuffleArr(sameGroup.length >= 3 ? sameGroup : others).slice(0, 3);
-  if (item.mode === "full") return { ...item, g, prompt: `What does ${g.term} stand for?`, options: shuffleArr([g, ...distractors]).map((x) => ({ label: x.full, correct: x.term === g.term })) };
-  if (item.mode === "def") return { ...item, g, prompt: g.def, options: shuffleArr([g, ...distractors]).map((x) => ({ label: x.term, correct: x.term === g.term })) };
+  if (item.mode === "type" && !isTypeable(g)) item = { ...item, mode: hasExpansion(g) ? "full" : "def" };
+  if (item.mode === "full" && !hasExpansion(g)) item = { ...item, mode: "def" };
+  if (item.mode === "full") {
+    // Distractors must also be genuine expansions with unique, non-trivial
+    // labels — never "Latency"-style identical words.
+    const pool = GLOSSARY.filter((x) => x.term !== g.term && hasExpansion(x) &&
+      displayFull(x.full).toLowerCase() !== displayFull(g.full).toLowerCase() &&
+      displayFull(x.full).length <= 60);
+    const sameGroup = pool.filter((x) => x.group === g.group);
+    const distractors = shuffleArr(sameGroup.length >= 3 ? sameGroup : pool).slice(0, 3);
+    return { ...item, g, prompt: `What does ${g.term} stand for?`,
+      options: shuffleArr([g, ...distractors]).map((x) => ({ label: displayFull(x.full), correct: x.term === g.term })) };
+  }
+  if (item.mode === "def") {
+    const sameGroup = GLOSSARY.filter((x) => x.group === g.group && x.term !== g.term);
+    const others = GLOSSARY.filter((x) => x.term !== g.term);
+    const distractors = shuffleArr(sameGroup.length >= 3 ? sameGroup : others).slice(0, 3);
+    return { ...item, g, prompt: redactTerm(g.def, g.term),
+      options: shuffleArr([g, ...distractors]).map((x) => ({ label: x.term, correct: x.term === g.term })) };
+  }
   return { ...item, g, prompt: `Type the full form of ${g.term} (hard mode — spelling roughly counts)`, options: null };
 }
 
@@ -715,7 +738,7 @@ function Arcade({ state, setState }) {
           <span className="pill">{q.mode === "full" ? "pick the full form" : q.mode === "def" ? "which acronym is this?" : "hard mode: type it"} · {q.mode === "type" ? 20 : 10} pts</span>
         </div>
         <div className="bar" style={{ margin: "10px 0" }}><i style={{ width: `${(idx / questions.length) * 100}%` }} /></div>
-        <p style={{ fontSize: 18 }}><TermText text={q.prompt} /></p>
+        <p style={{ fontSize: 18 }}>{q.prompt}</p>
         {q.options && q.options.map((o, j) => {
           let cls = "opt";
           if (phase === "feedback") { if (o.correct) cls += " correct"; else if (picked === false && o.label === q._pickedLabel) cls += " wrong"; }
@@ -752,7 +775,21 @@ function Arcade({ state, setState }) {
 }
 
 function MatchPairs({ onDone }) {
-  const [pairs] = useState(() => shuffleArr(GLOSSARY).slice(0, 6));
+  const [pairs] = useState(() => {
+    // Every pair must force recall: acronym <-> full form for genuine
+    // expansions, term <-> definition snippet for concepts/brands.
+    // Never identical words ("Latency" -> "Latency").
+    const withLabels = GLOSSARY.map((g) => ({ ...g, match: matchLabel(g) }));
+    const fulls = shuffleArr(withLabels.filter((g) => g.match.kind === "full form"));
+    const defs = shuffleArr(withLabels.filter((g) => g.match.kind === "definition"));
+    const picked = [...fulls.slice(0, 3), ...defs.slice(0, 3)];
+    const seen = new Set(picked.map((g) => g.match.label.toLowerCase()));
+    for (const g of shuffleArr(withLabels)) {
+      if (picked.length >= 6) break;
+      if (!picked.includes(g) && !seen.has(g.match.label.toLowerCase())) { picked.push(g); seen.add(g.match.label.toLowerCase()); }
+    }
+    return shuffleArr(picked);
+  });
   const [rights] = useState(() => shuffleArr(pairs));
   const [selLeft, setSelLeft] = useState(null);
   const [matched, setMatched] = useState([]);
@@ -767,23 +804,24 @@ function MatchPairs({ onDone }) {
       setMatched(nowMatched); setSelLeft(null); setWrong(null);
       if (nowMatched.length === pairs.length) {
         const seconds = Math.round((Date.now() - startedAt) / 1000);
-        try { await api("arcadeMatch", { seconds }); } catch {}
-        setFinished(seconds);
+        let bonus = 30;
+        try { bonus = (await api("arcadeMatch", { seconds, date: todayIso() })).bonus; } catch {}
+        setFinished({ seconds, bonus });
       }
     } else { setMistakes(mistakes + 1); setWrong(g.term); }
   };
   return <div className="card">
-    <h3>🧩 Match the acronym to its full form</h3>
-    <p className="sub">Tap an acronym, then its full form. {matched.length}/6 matched · {mistakes} mistakes</p>
+    <h3>🧩 Match the term to its meaning</h3>
+    <p className="sub">Tap a term, then its full form or definition. {matched.length}/6 matched · {mistakes} mistakes · +30 pts once a day</p>
     <div className="grid" style={{ gridTemplateColumns: "1fr 1.6fr" }}>
       <div>{pairs.map((g) => <button key={g.term} className="opt"
         style={matched.includes(g.term) ? { borderColor: "var(--good)", opacity: .55 } : selLeft === g.term ? { borderColor: "var(--accent)" } : {}}
         disabled={matched.includes(g.term)} onClick={() => setSelLeft(g.term)}>{g.term}{matched.includes(g.term) ? " ✓" : ""}</button>)}</div>
       <div>{rights.map((g) => <button key={g.term} className="opt"
         style={matched.includes(g.term) ? { borderColor: "var(--good)", opacity: .55 } : wrong === g.term ? { borderColor: "var(--bad)" } : {}}
-        disabled={matched.includes(g.term)} onClick={() => pickRight(g)}>{g.full}</button>)}</div>
+        disabled={matched.includes(g.term)} onClick={() => pickRight(g)}>{g.match.label}</button>)}</div>
     </div>
-    {finished !== null && <div className="ok"><b>🎉 All matched in {finished}s with {mistakes} mistakes — +30 pts!</b>
+    {finished !== null && <div className="ok"><b>🎉 All matched in {finished.seconds}s with {mistakes} mistakes{finished.bonus ? ` — +${finished.bonus} pts!` : " — daily match bonus already claimed today"}</b>
       {pairs.map((g) => <p key={g.term} className="sub" style={{ margin: "4px 0" }}><b>{g.term}</b> — {g.full}. {g.def}</p>)}
     </div>}
     <p><button onClick={onDone}>← Back to Arcade</button></p>
@@ -825,6 +863,13 @@ function Settings({ state, setState, signOut }) {
   const [msg, setMsg] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [deletePw, setDeletePw] = useState("");
+  const deleteAccount = async () => {
+    if (!window.confirm("Delete your account and all your data permanently?")) return;
+    setBusy(true); setError("");
+    try { await api("deleteAccount", { password: deletePw }); window.location.reload(); }
+    catch (err) { setError(err.message); setBusy(false); }
+  };
   const save = async (e) => {
     e.preventDefault(); setBusy(true); setMsg(""); setError("");
     try {
@@ -843,10 +888,16 @@ function Settings({ state, setState, signOut }) {
       <label>Display name</label>
       <input required value={name} onChange={(e) => setName(e.target.value)} />
       <label>Exam date{plan ? "" : " (build a study plan first to set this)"}</label>
-      <input type="date" value={examDate} disabled={!plan} onChange={(e) => setExamDate(e.target.value)} />
+      <input type="date" min={todayIso()} value={examDate} disabled={!plan} onChange={(e) => setExamDate(e.target.value)} />
       {plan && <p className="sub">Changing the exam date updates your countdown. Your existing tasks keep their dates — regenerate the plan from Study Plan if you want the schedule rebuilt around a new date.</p>}
       <p><button className="primary" disabled={busy}>{busy ? "Saving…" : "Save settings"}</button></p>
       <p><button type="button" onClick={signOut}>🚪 Sign out</button></p>
+      <hr style={{ borderColor: "var(--border)" }} />
+      <h4>Delete account</h4>
+      <p className="sub">Permanently deletes your account, plan, progress and history. This cannot be undone.</p>
+      <label>Confirm with your password</label>
+      <input type="password" value={deletePw} onChange={(e) => setDeletePw(e.target.value)} />
+      <p><button type="button" disabled={busy || !deletePw} onClick={deleteAccount}>🗑️ Delete my account</button></p>
     </form>
   );
 }
@@ -913,9 +964,9 @@ function Admin() {
       <table><tbody>{Object.entries(dash.eventsByType).sort((a, b) => b[1] - a[1]).map(([type, n]) =>
         <tr key={type}><td>{type.replaceAll("_", " ")}</td><td>{n}</td></tr>)}</tbody></table></div>
     <div className="card"><h3>Users</h3>
-      <table><thead><tr><th>ID</th><th>Name</th><th>Exam</th><th>Progress</th><th>Quiz</th><th>Last active</th><th></th></tr></thead>
-      <tbody>{dash.users.map((u) => <>
-        <tr key={u.id}>
+      <table className="users-table"><thead><tr><th>ID</th><th>Name</th><th>Exam</th><th>Progress</th><th>Quiz</th><th>Last active</th><th></th></tr></thead>
+      <tbody>{dash.users.map((u) => <Fragment key={u.id}>
+        <tr>
           <td>{u.saaId}{u.isAdmin ? " ★" : ""}</td><td>{u.name}<div className="sub">{u.email}</div></td>
           <td>{u.examDate || "—"}{u.mode ? <div className="sub">{u.mode} · {u.hoursPerDay}h/day</div> : null}</td>
           <td>{u.tasksDone}/{u.tasksTotal} tasks<div className="sub">{u.cardsKnown} cards known</div></td>
@@ -927,7 +978,7 @@ function Admin() {
           Joined {u.createdAt.slice(0, 10)} · {u.cardsSeen} cards seen · {u.quizCount} quiz attempts · role: {u.isAdmin ? "Admin" : "Learner"}{" "}
           <button onClick={() => toggleAdmin(u)}>{u.isAdmin ? "Demote from admin" : "Promote to admin"}</button>
         </td></tr>}
-      </>)}</tbody></table></div>
+      </Fragment>)}</tbody></table></div>
     <div className="card"><h3>Live activity feed</h3>
       <table><tbody>{dash.recentEvents.slice(0, 30).map((e) => <tr key={e.id}>
         <td>{e.createdAt.replace("T", " ").slice(0, 16)}</td><td>{e.who}</td>

@@ -1,5 +1,5 @@
 // Basic offline shell: cache-first for static assets, network-first for pages/API.
-const CACHE = "saa-tutor-v1";
+const CACHE = "saa-tutor-v2";
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(["/", "/manifest.webmanifest"])).then(() => self.skipWaiting())); });
 self.addEventListener("activate", (e) => { e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener("fetch", (e) => {

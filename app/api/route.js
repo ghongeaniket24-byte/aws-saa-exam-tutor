@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { withDb, emptyDb, saveDb } from "../../lib/db.js";
 import { FLASHCARDS, QUIZ, SEED_PLAN, PLAN_TOPICS } from "../../lib/content.js";
 import { topicForTask } from "../../lib/resources.js";
-import { GLOSSARY, GLOSSARY_BY_TERM, hasExpansion } from "../../lib/glossary.js";
+import { GLOSSARY, GLOSSARY_BY_TERM, hasExpansion, isTypeable } from "../../lib/glossary.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -50,7 +50,20 @@ function withCookie(res, token, req) {
   });
   return res;
 }
-const err = (message, status = 400) => NextResponse.json({ ok: false, error: message }, { status });
+const err = (message, status = 400) => {
+  const res = NextResponse.json({ ok: false, error: message }, { status });
+  res.__save = false; // read by withDb; never serialized into the body
+  return res;
+};
+const noSave = (data) => { const res = NextResponse.json(data); res.__save = false; return res; };
+// Client-local date (YYYY-MM-DD), accepted only within a day of server UTC
+// so timezones work but dates can't be forged to farm streaks.
+function clientDate(body) {
+  const d = String(body?.date || body?.today || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return null;
+  const diff = Math.abs(new Date(d + "T12:00:00Z") - new Date(now().slice(0, 10) + "T12:00:00Z")) / 864e5;
+  return diff <= 1 ? d : null;
+}
 
 function claimSeedPlan(db, user) {
   if (db.meta.seedClaimedBy) return false;
@@ -64,9 +77,9 @@ function claimSeedPlan(db, user) {
   return true;
 }
 
-function generatePlan(db, user, { examDate, hoursPerDay, mode }) {
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const exam = new Date(examDate + "T00:00:00");
+function generatePlan(db, user, { examDate, hoursPerDay, mode, today: todayStr }) {
+  const today = new Date((todayStr || now().slice(0, 10)) + "T12:00:00Z");
+  const exam = new Date(examDate + "T12:00:00Z");
   const days = Math.max(1, Math.round((exam - today) / 864e5));
   const minutesPerDay = Math.round(hoursPerDay * 60);
   const plan = { id: uid(), userId: user.id, examDate, hoursPerDay, mode, seeded: false, createdAt: now() };
@@ -77,25 +90,29 @@ function generatePlan(db, user, { examDate, hoursPerDay, mode }) {
     db.tasks.push(t); tasks.push(t);
   };
   const iso = (d) => d.toISOString().slice(0, 10);
+  const dayAt = (i) => new Date(today.getTime() + i * 864e5);
   // Reserve the last ~20% of days (min 1) for timed exams + review; cram reserves more.
   const examDays = Math.max(1, Math.round(days * (mode === "cram" ? 0.35 : mode === "deep" ? 0.15 : 0.22)));
   const studyDays = Math.max(1, days - examDays);
   for (let i = 0; i < studyDays; i++) {
-    const d = new Date(today.getTime() + i * 864e5);
+    const d = dayAt(i);
     const [topic, domain] = PLAN_TOPICS[i % PLAN_TOPICS.length];
-    const learn = Math.max(20, Math.round(minutesPerDay * (mode === "deep" ? 0.55 : 0.5)));
-    const practice = Math.max(10, Math.round(minutesPerDay * 0.3));
-    const cards = Math.max(10, minutesPerDay - learn - practice);
+    // Split the day's budget exactly — never schedule more than asked for.
+    const learn = Math.max(10, Math.round(minutesPerDay * (mode === "deep" ? 0.55 : 0.5)));
+    const practice = Math.max(5, Math.round(minutesPerDay * 0.3));
+    const cards = minutesPerDay - learn - practice;
     add(iso(d), `Learn: ${topic}`, learn, domain);
     add(iso(d), `Practice questions: ${topic.split(":")[0]} (log misses by domain)`, practice, domain);
-    add(iso(d), "Flashcards + write 3 cards from today's misses", cards, domain);
+    if (cards >= 5) add(iso(d), "Flashcards + write 3 cards from today's misses", cards, domain);
   }
   for (let i = 0; i < examDays; i++) {
-    const d = new Date(today.getTime() + (studyDays + i) * 864e5);
+    const d = dayAt(studyDays + i);
     if (d >= exam) break;
     const last = i === examDays - 1;
-    add(iso(d), last ? "Final timed practice exam (65Q) — target ≥ 85%, then stop" : `Timed practice exam #${i + 1} (65 questions, no pauses)`, Math.min(130, minutesPerDay), "resilient");
-    if (minutesPerDay > 60) add(iso(d), "Review every wrong answer; re-study worst domain", Math.max(20, minutesPerDay - 90), "secure");
+    const examMinutes = Math.min(130, minutesPerDay);
+    add(iso(d), last ? "Final timed practice exam (65Q) — target ≥ 85%, then stop" : `Timed practice exam #${i + 1} (65 questions, no pauses)`, examMinutes, "resilient");
+    const review = minutesPerDay - examMinutes;
+    if (review >= 15) add(iso(d), "Review every wrong answer; re-study worst domain", review, "secure");
   }
   return { plan, tasks };
 }
@@ -129,7 +146,8 @@ function pickDailySet(state, userId, today) {
   const picked = [...due, ...unseen, ...rest].slice(0, 10);
   state.todaySet = { date: today, items: picked.map((term, i) => {
     let mode = ARCADE_MODES[i % ARCADE_MODES.length];
-    if (mode !== "def" && !hasExpansion(GLOSSARY_BY_TERM[term])) mode = "def";
+    if (mode === "type" && !isTypeable(GLOSSARY_BY_TERM[term])) mode = hasExpansion(GLOSSARY_BY_TERM[term]) ? "full" : "def";
+    if (mode === "full" && !hasExpansion(GLOSSARY_BY_TERM[term])) mode = "def";
     return { term, mode };
   }), completed: false, score: null, correct: null };
   return state.todaySet;
@@ -175,7 +193,7 @@ function adminDashboard(db) {
   for (const e of db.events) eventsByType[e.type] = (eventsByType[e.type] || 0) + 1;
   const users = db.users.map((u) => {
     const plan = db.plans.filter((p) => p.userId === u.id).at(-1) || null;
-    const tasks = db.tasks.filter((t) => t.userId === u.id);
+    const tasks = plan ? db.tasks.filter((t) => t.planId === plan.id) : [];
     const quizzes = db.quizAttempts.filter((q) => q.userId === u.id);
     const cards = db.flashcardProgress.filter((f) => f.userId === u.id);
     const lastEvent = db.events.filter((e) => e.userId === u.id).at(-1);
@@ -197,8 +215,8 @@ function adminDashboard(db) {
       activeToday: activeOn((e) => e.createdAt.slice(0, 10) === todayStr),
       activeWeek: activeOn((e) => e.createdAt >= weekAgo),
       plans: db.plans.length,
-      tasksDone: db.tasks.filter((t) => t.done).length,
-      tasksTotal: db.tasks.length,
+      tasksDone: users.reduce((a, u) => a + u.tasksDone, 0),
+      tasksTotal: users.reduce((a, u) => a + u.tasksTotal, 0),
       avgQuizPct: db.quizAttempts.length ? Math.round(db.quizAttempts.reduce((a, q) => a + (q.score / q.total) * 100, 0) / db.quizAttempts.length) : null,
       quizAttempts: db.quizAttempts.length,
     },
@@ -219,9 +237,9 @@ export async function POST(req) {
     return NextResponse.json({ ok: true, reset: true });
   }
   if (action === "status") {
-    return withDb(async (db) => NextResponse.json({
+    return withDb(async (db) => noSave({
       ok: true, users: db.users.length, seedClaimed: Boolean(db.meta.seedClaimedBy),
-      flashcards: FLASHCARDS.length, quizQuestions: QUIZ.length, __save: false,
+      flashcards: FLASHCARDS.length, quizQuestions: QUIZ.length,
     }));
   }
 
@@ -236,7 +254,8 @@ export async function POST(req) {
           const email = String(body.email || "").trim().toLowerCase();
           const password = String(body.password || "");
           if (!name || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return err("Enter your name and a valid email");
-          if (password.length < 8) return err("Password must be at least 8 characters");
+          if (password.length < 8 || password.length > 200) return err("Password must be 8–200 characters");
+          if (name.length > 80) return err("Name is too long");
           if (db.users.some((u) => u.email === email)) return err("An account with this email already exists — sign in instead");
           const isFirst = db.users.length === 0;
           const salt = crypto.randomBytes(16).toString("hex");
@@ -265,7 +284,7 @@ export async function POST(req) {
           return res;
         }
         case "me": {
-          if (!me) return NextResponse.json({ ok: true, user: null, __save: false });
+          if (!me) return noSave({ ok: true, user: null });
           return NextResponse.json({ ok: true, ...userState(db, me) });
         }
         case "createPlan": {
@@ -273,8 +292,9 @@ export async function POST(req) {
           const examDate = String(body.examDate || "");
           const hoursPerDay = Math.min(12, Math.max(0.25, Number(body.hoursPerDay) || 1.5));
           const mode = ["cram", "builder", "deep"].includes(body.mode) ? body.mode : "builder";
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(examDate) || new Date(examDate) <= new Date()) return err("Pick a future exam date");
-          const { plan, tasks } = generatePlan(db, me, { examDate, hoursPerDay, mode });
+          const today = clientDate(body) || now().slice(0, 10);
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(examDate) || examDate <= today) return err("Pick a future exam date");
+          const { plan, tasks } = generatePlan(db, me, { examDate, hoursPerDay, mode, today });
           logEvent(db, me.id, "plan_created", `${mode}, ${hoursPerDay}h/day, exam ${examDate}, ${tasks.length} tasks`);
           return NextResponse.json({ ok: true, plan, tasks });
         }
@@ -290,6 +310,9 @@ export async function POST(req) {
         case "markCard": {
           requireAuth();
           const status = body.status === "known" ? "known" : "learning";
+          const cardOk = FLASHCARDS.some((c) => c.id === body.cardId) ||
+            db.customCards.some((c) => c.id === body.cardId && c.userId === me.id);
+          if (!cardOk) return err("Card not found", 404);
           const existing = db.flashcardProgress.find((f) => f.userId === me.id && f.cardId === body.cardId);
           if (existing) { existing.status = status; existing.updatedAt = now(); }
           else db.flashcardProgress.push({ userId: me.id, cardId: String(body.cardId), status, updatedAt: now() });
@@ -300,14 +323,17 @@ export async function POST(req) {
           requireAuth();
           const front = String(body.front || "").trim(), back = String(body.back || "").trim();
           if (!front || !back) return err("Both sides of the card are required");
-          const card = { id: uid(), userId: me.id, front, back, domain: body.domain || "secure", createdAt: now() };
+          if (front.length > 500 || back.length > 2000) return err("Card text is too long");
+          const domain = ["secure", "resilient", "performing", "cost"].includes(body.domain) ? body.domain : "secure";
+          const card = { id: uid(), userId: me.id, front, back, domain, createdAt: now() };
           db.customCards.push(card);
           logEvent(db, me.id, "custom_card_added", front.slice(0, 80));
           return NextResponse.json({ ok: true, card });
         }
         case "submitQuiz": {
           requireAuth();
-          const answers = Array.isArray(body.answers) ? body.answers : [];
+          const answers = (Array.isArray(body.answers) ? body.answers : []).slice(0, QUIZ.length)
+            .map((a) => (Number.isInteger(a) && a >= 0 && a <= 3 ? a : -1));
           let score = 0; const byDomain = {};
           QUIZ.forEach((q, i) => {
             byDomain[q.domain] = byDomain[q.domain] || { correct: 0, total: 0 };
@@ -322,22 +348,25 @@ export async function POST(req) {
 
         case "getArcade": {
           requireAuth();
-          const today = /^\d{4}-\d{2}-\d{2}$/.test(body.date || "") ? body.date : now().slice(0, 10);
+          const today = clientDate(body) || now().slice(0, 10);
           const state = arcadeState(db, me.id);
           const todaySet = pickDailySet(state, me.id, today);
           return NextResponse.json({ ok: true, todaySet, summary: arcadeSummary(state) });
         }
         case "submitArcade": {
           requireAuth();
-          const today = /^\d{4}-\d{2}-\d{2}$/.test(body.date || "") ? body.date : now().slice(0, 10);
+          const today = clientDate(body) || now().slice(0, 10);
           const state = arcadeState(db, me.id);
           const todaySet = pickDailySet(state, me.id, today);
           if (todaySet.completed) return NextResponse.json({ ok: true, todaySet, summary: arcadeSummary(state), alreadyCompleted: true });
           const results = Array.isArray(body.results) ? body.results : [];
-          const valid = new Set(todaySet.items.map((i) => i.term));
+          const modeByTerm = Object.fromEntries(todaySet.items.map((i) => [i.term, i.mode]));
+          const seenTerms = new Set();
           let score = 0, correct = 0;
           for (const r of results) {
-            if (!valid.has(r.term)) continue;
+            if (!(r.term in modeByTerm) || seenTerms.has(r.term)) continue;
+            seenTerms.add(r.term);
+            r.mode = modeByTerm[r.term]; // score by the server-assigned mode, never the client's claim
             const m = state.mastery[r.term] || { box: 0, seen: 0, correct: 0, nextDue: today };
             m.seen++;
             if (r.correct) { m.correct++; correct++; score += r.mode === "type" ? 20 : 10; m.box = Math.min(5, m.box + 1); }
@@ -358,28 +387,51 @@ export async function POST(req) {
         case "arcadeMatch": {
           requireAuth();
           const state = arcadeState(db, me.id);
-          const bonus = 30;
-          state.totalScore += bonus;
-          logEvent(db, me.id, "arcade_match", `match-pairs completed in ${Math.max(0, Math.round(Number(body.seconds) || 0))}s, +${bonus} pts`);
+          const today = clientDate(body) || now().slice(0, 10);
+          const bonus = state.lastMatchDate === today ? 0 : 30;
+          if (bonus) {
+            state.lastMatchDate = today;
+            state.totalScore += bonus;
+            logEvent(db, me.id, "arcade_match", `match-pairs completed in ${Math.max(0, Math.round(Number(body.seconds) || 0))}s, +${bonus} pts`);
+          }
           return NextResponse.json({ ok: true, bonus, summary: arcadeSummary(state) });
         }
         case "updateProfile": {
           requireAuth();
           const name = String(body.name || "").trim();
           if (!name) return err("Display name cannot be empty");
+          if (body.examDate && (!/^\d{4}-\d{2}-\d{2}$/.test(String(body.examDate)) ||
+              String(body.examDate) < now().slice(0, 10))) return err("Pick a valid future exam date");
           me.name = name.slice(0, 80);
-          let plan = db.plans.filter((p) => p.userId === me.id).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))[0] || null;
-          if (body.examDate) {
-            if (!/^\d{4}-\d{2}-\d{2}$/.test(String(body.examDate))) return err("Pick a valid exam date");
-            if (plan) plan.examDate = String(body.examDate);
-          }
+          let plan = db.plans.filter((p) => p.userId === me.id).at(-1) || null;
+          if (body.examDate && plan) plan.examDate = String(body.examDate);
           logEvent(db, me.id, "profile_updated", plan && body.examDate ? `exam ${body.examDate}` : "");
           return NextResponse.json({ ok: true, user: publicUser(me), plan });
+        }
+        case "deleteAccount": {
+          requireAuth();
+          if (!verifyPassword(String(body.password || ""), me)) return err("Password is incorrect", 401);
+          if (me.isAdmin && db.users.length > 1 && db.users.filter((u) => u.isAdmin).length <= 1)
+            return err("Promote another admin before deleting the last admin account");
+          const uidToDelete = me.id;
+          db.users = db.users.filter((u) => u.id !== uidToDelete);
+          db.sessions = db.sessions.filter((s) => s.userId !== uidToDelete);
+          db.plans = db.plans.filter((p) => p.userId !== uidToDelete);
+          db.tasks = db.tasks.filter((t) => t.userId !== uidToDelete);
+          db.flashcardProgress = db.flashcardProgress.filter((f) => f.userId !== uidToDelete);
+          db.customCards = db.customCards.filter((c) => c.userId !== uidToDelete);
+          db.quizAttempts = db.quizAttempts.filter((q) => q.userId !== uidToDelete);
+          db.events = db.events.filter((e) => e.userId !== uidToDelete);
+          if (db.arcade) delete db.arcade[uidToDelete];
+          if (db.users.length === 0) { db.meta.seedClaimedBy = null; db.meta.nextUserSeq = 1; }
+          const res = NextResponse.json({ ok: true, deleted: true });
+          res.cookies.set("saa_session", "", { httpOnly: true, path: "/", maxAge: 0 });
+          return res;
         }
         case "admin": {
           requireAuth();
           if (!me.isAdmin) return err("Admin access only", 403);
-          return NextResponse.json({ ok: true, dashboard: adminDashboard(db), __save: false });
+          return noSave({ ok: true, dashboard: adminDashboard(db) });
         }
         case "setAdmin": {
           requireAuth();

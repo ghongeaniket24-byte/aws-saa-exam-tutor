@@ -107,3 +107,10 @@ table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}
   .card{padding:14px}
   .stat b{font-size:24px}
 }
+
+@media(max-width:640px){
+  .users-table{display:table;width:100%;font-size:11px}
+  .users-table th,.users-table td{padding:6px 4px;overflow-wrap:anywhere}
+  .users-table th:nth-child(3),.users-table td:nth-child(3){display:none}
+  .users-table button{padding:5px 8px;font-size:12px}
+}
