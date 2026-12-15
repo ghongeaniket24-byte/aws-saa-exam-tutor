@@ -1,0 +1,409 @@
+"use client";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { DOMAINS, FLASHCARDS, QUIZ, RESOURCES, CHEAT_SHEETS, EXAM_CHECKLIST } from "../lib/content.js";
+
+const domainName = (id) => DOMAINS.find((d) => d.id === id)?.name.replace("Design ", "").replace(" Architectures", "") || id;
+async function api(action, payload = {}) {
+  const res = await fetch("/api", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, ...payload }) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.ok === false) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+const todayIso = () => new Date().toLocaleDateString("en-CA");
+
+export default function Page() {
+  const [state, setState] = useState(null); // {user, plan, tasks, ...}
+  const [tab, setTab] = useState("dashboard");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [loading, setLoading] = useState(true);
+
+  const refresh = useCallback(async () => {
+    try { const d = await api("me"); setState(d.user ? d : null); }
+    catch (e) { setError(e.message); }
+    finally { setLoading(false); }
+  }, []);
+  useEffect(() => { refresh(); }, [refresh]);
+
+  if (loading) return <div className="wrap"><p>Loading your tutor…</p></div>;
+  if (!state?.user) return <Auth onDone={(d) => { setState(d); if (d.claimedSeedPlan) setNotice("Welcome, Admin! Your Dec 27 sprint plan (37 tasks, 21 hrs) has been loaded into your account."); }} />;
+
+  const { user, plan, tasks } = state;
+  const tabs = [["dashboard", "Dashboard"], ["plan", "Study Plan"], ["flashcards", "Flashcards"], ["quiz", "Quiz"], ["resources", "Resources"], ["cheats", "Cheat Sheets"], ["history", "My History"]];
+  if (user.isAdmin) tabs.push(["admin", "Admin"]);
+
+  return (
+    <div className="wrap">
+      <header className="top">
+        <div>
+          <div className="logo">AWS <span>SAA-C03</span> Exam Tutor</div>
+          <div className="sub">{user.name} · {user.saaId}{user.isAdmin ? " · Admin/Owner" : ""}</div>
+        </div>
+        <button onClick={async () => { await api("logout"); setState(null); }}>Sign out</button>
+      </header>
+      {notice && <div className="ok">{notice}</div>}
+      {error && <div className="err">{error}</div>}
+      <nav className="tabs">
+        {tabs.map(([id, label]) => <button key={id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>{label}</button>)}
+      </nav>
+      {tab === "dashboard" && <Dashboard state={state} go={setTab} />}
+      {tab === "plan" && <Plan state={state} setState={setState} setError={setError} />}
+      {tab === "flashcards" && <Flashcards state={state} setState={setState} />}
+      {tab === "quiz" && <Quiz state={state} setState={setState} />}
+      {tab === "resources" && <Resources />}
+      {tab === "cheats" && <Cheats />}
+      {tab === "history" && <History state={state} />}
+      {tab === "admin" && user.isAdmin && <Admin />}
+      <footer>
+        Free and open source (MIT). Not affiliated with Amazon Web Services. Exam: 65 questions · 130 minutes · pass 720/1000 ·
+        Secure 30% · Resilient 26% · High-Performing 24% · Cost-Optimized 20%.
+      </footer>
+    </div>
+  );
+}
+
+function Auth({ onDone }) {
+  const [mode, setMode] = useState("register");
+  const [form, setForm] = useState({ name: "", email: "", password: "" });
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async (e) => {
+    e.preventDefault(); setBusy(true); setError("");
+    try { onDone(await api(mode, form)); }
+    catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="wrap" style={{ maxWidth: 560 }}>
+      <header className="top"><div>
+        <div className="logo">AWS <span>SAA-C03</span> Exam Tutor</div>
+        <div className="sub">Free study plan, flashcards, practice quiz, cheat sheets and verified resources for the AWS Certified Solutions Architect – Associate exam. No account needed to look — create one to save your progress.</div>
+      </div></header>
+      <div className="grid">
+        <div className="stat"><b>40</b><span>flashcards across all 4 domains</span></div>
+        <div className="stat"><b>24</b><span>practice questions with explanations</span></div>
+        <div className="stat"><b>3 modes</b><span>cram · builder · deep study plans</span></div>
+      </div>
+      <form className="card" onSubmit={submit}>
+        <div className="row">
+          <button type="button" className={mode === "register" ? "primary" : ""} onClick={() => setMode("register")}>Create account</button>
+          <button type="button" className={mode === "login" ? "primary" : ""} onClick={() => setMode("login")}>Sign in</button>
+        </div>
+        {error && <div className="err">{error}</div>}
+        {mode === "register" && <><label>Your name</label><input required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Ada Lovelace" /></>}
+        <label>Email</label>
+        <input required type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="you@example.com" />
+        <label>Password (8+ characters)</label>
+        <input required type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+        <p><button className="primary" disabled={busy} style={{ width: "100%" }}>{busy ? "Working…" : mode === "register" ? "Create my free account" : "Sign in"}</button></p>
+        <p className="sub">You get a unique learner ID (SAA-0001, SAA-0002, …). Your plan, flashcards and quiz history are private to your account and follow you across phone and laptop.</p>
+      </form>
+      <Resources compact />
+    </div>
+  );
+}
+
+function Dashboard({ state, go }) {
+  const { plan, tasks, flashcardProgress, quizAttempts } = state;
+  const done = tasks.filter((t) => t.done).length;
+  const today = tasks.filter((t) => t.date === todayIso());
+  const upcoming = tasks.filter((t) => !t.done && t.date >= todayIso()).slice(0, 5);
+  const daysLeft = plan ? Math.ceil((new Date(plan.examDate + "T00:00:00") - new Date(todayIso() + "T00:00:00")) / 864e5) : null;
+  const known = flashcardProgress.filter((f) => f.status === "known").length;
+  const best = quizAttempts.length ? Math.max(...quizAttempts.map((q) => Math.round((q.score / q.total) * 100))) : null;
+  return (
+    <>
+      <div className="grid">
+        <div className="stat"><b>{plan ? `${daysLeft}` : "—"}</b><span>days to exam{plan ? ` (${plan.examDate})` : ""}</span></div>
+        <div className="stat"><b>{done}/{tasks.length}</b><span>plan tasks complete</span></div>
+        <div className="stat"><b>{known}/40</b><span>flashcards mastered</span></div>
+        <div className="stat"><b>{best !== null ? `${best}%` : "—"}</b><span>best quiz score</span></div>
+      </div>
+      {tasks.length > 0 && <div className="card"><div className="bar"><i style={{ width: `${tasks.length ? (done / tasks.length) * 100 : 0}%` }} /></div>
+        <p className="sub">{Math.round(tasks.reduce((a, t) => a + t.minutes, 0) / 60 * 10) / 10} total study hours planned · {plan?.mode} mode · {plan?.hoursPerDay} hrs/day</p></div>}
+      {!plan && <div className="card"><h3>No study plan yet</h3><p className="sub">Generate a day-by-day plan from your exam date and available hours.</p>
+        <button className="primary" onClick={() => go("plan")}>Build my study plan</button></div>}
+      <div className="card">
+        <h3>{today.length ? "Today's tasks" : "Next up"}</h3>
+        {(today.length ? today : upcoming).map((t) => (
+          <div className="task" key={t.id}><div>
+            <span className={t.done ? "done" : ""}>{t.title}</span>
+            <span className="pill">{t.date}</span><span className="pill">{t.minutes} min</span><span className="pill">{domainName(t.domain)}</span>
+          </div></div>
+        ))}
+        {!today.length && !upcoming.length && plan && <p className="sub">Nothing scheduled — check the Study Plan tab.</p>}
+        <p><button onClick={() => go("plan")}>Open study plan</button> <button onClick={() => go("flashcards")}>Review flashcards</button> <button onClick={() => go("quiz")}>Take the quiz</button></p>
+      </div>
+      <div className="card"><h3>Domain weights</h3>
+        {DOMAINS.map((d) => <div key={d.id} style={{ margin: "10px 0" }}>
+          <div className="row" style={{ justifyContent: "space-between" }}><span>{d.name}</span><b>{d.weight}%</b></div>
+          <div className="bar"><i style={{ width: `${d.weight * 2.6}%` }} /></div></div>)}
+      </div>
+    </>
+  );
+}
+
+function Plan({ state, setState, setError }) {
+  const [form, setForm] = useState({ examDate: "", hoursPerDay: 1.5, mode: "builder" });
+  const [busy, setBusy] = useState(false);
+  const { plan, tasks } = state;
+  const byDate = useMemo(() => {
+    const m = {}; tasks.forEach((t) => { (m[t.date] = m[t.date] || []).push(t); }); return Object.entries(m).sort();
+  }, [tasks]);
+  const create = async (e) => {
+    e.preventDefault(); setBusy(true); setError("");
+    try {
+      const d = await api("createPlan", form);
+      setState({ ...state, plan: d.plan, tasks: d.tasks });
+    } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
+  };
+  const toggle = async (task) => {
+    const d = await api("toggleTask", { taskId: task.id });
+    setState({ ...state, tasks: state.tasks.map((t) => (t.id === task.id ? d.task : t)) });
+  };
+  return (
+    <>
+      <form className="card" onSubmit={create}>
+        <h3>{plan ? "Generate a new plan" : "Build your study plan"}</h3>
+        <div className="grid">
+          <div><label>Exam date</label><input required type="date" value={form.examDate} onChange={(e) => setForm({ ...form, examDate: e.target.value })} /></div>
+          <div><label>Hours per day</label><input required type="number" step="0.25" min="0.25" max="12" value={form.hoursPerDay} onChange={(e) => setForm({ ...form, hoursPerDay: Number(e.target.value) })} /></div>
+          <div><label>Mode</label><select value={form.mode} onChange={(e) => setForm({ ...form, mode: e.target.value })}>
+            <option value="cram">Cram — exam-heavy, last-minute</option>
+            <option value="builder">Builder — balanced learn + practice</option>
+            <option value="deep">Deep — concept-first, slower ramp</option>
+          </select></div>
+        </div>
+        <p><button className="primary" disabled={busy}>{busy ? "Generating…" : "Generate day-by-day plan"}</button></p>
+        {plan && <p className="sub">Current plan: exam {plan.examDate} · {plan.mode} · {plan.hoursPerDay} hrs/day · {tasks.length} tasks. Generating a new plan replaces the checklist shown here.</p>}
+      </form>
+      {byDate.map(([date, dayTasks]) => (
+        <div className="card" key={date}>
+          <h4 style={{ margin: "4px 0" }}>{new Date(date + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}
+            <span className="pill">{dayTasks.reduce((a, t) => a + t.minutes, 0)} min</span>
+            {date === todayIso() && <span className="pill">today</span>}</h4>
+          {dayTasks.map((t) => (
+            <div className="task" key={t.id}>
+              <input type="checkbox" checked={t.done} onChange={() => toggle(t)} />
+              <div><span className={t.done ? "done" : ""}>{t.title}</span>
+                <span className="pill">{t.minutes} min</span><span className="pill">{domainName(t.domain)}</span></div>
+            </div>
+          ))}
+        </div>
+      ))}
+    </>
+  );
+}
+
+function Flashcards({ state, setState }) {
+  const cards = useMemo(() => [...FLASHCARDS, ...state.customCards.map((c) => ({ ...c, custom: true }))], [state.customCards]);
+  const [idx, setIdx] = useState(0);
+  const [flipped, setFlipped] = useState(false);
+  const [filter, setFilter] = useState("all");
+  const [form, setForm] = useState({ front: "", back: "", domain: "secure" });
+  const progress = Object.fromEntries(state.flashcardProgress.map((f) => [f.cardId, f.status]));
+  const visible = cards.filter((c) => filter === "all" || c.domain === filter);
+  const card = visible[idx % Math.max(1, visible.length)];
+  const known = state.flashcardProgress.filter((f) => f.status === "known").length;
+  const mark = async (status) => {
+    await api("markCard", { cardId: card.id, status });
+    const rest = state.flashcardProgress.filter((f) => f.cardId !== card.id);
+    setState({ ...state, flashcardProgress: [...rest, { cardId: card.id, status }] });
+    setFlipped(false); setIdx((i) => i + 1);
+  };
+  const addCard = async (e) => {
+    e.preventDefault();
+    const d = await api("addCustomCard", form);
+    setState({ ...state, customCards: [...state.customCards, d.card] });
+    setForm({ front: "", back: "", domain: "secure" });
+  };
+  return (
+    <>
+      <div className="card">
+        <div className="row" style={{ justifyContent: "space-between" }}>
+          <b>Mastery: {known}/{cards.length} known</b>
+          <select style={{ width: "auto" }} value={filter} onChange={(e) => { setFilter(e.target.value); setIdx(0); }}>
+            <option value="all">All domains</option>
+            {DOMAINS.map((d) => <option key={d.id} value={d.id}>{domainName(d.id)} ({d.weight}%)</option>)}
+          </select>
+        </div>
+        <div className="bar" style={{ marginTop: 10 }}><i style={{ width: `${cards.length ? (known / cards.length) * 100 : 0}%` }} /></div>
+      </div>
+      {card && (
+        <div className="card flash" onClick={() => setFlipped(!flipped)}>
+          <span className="pill">{domainName(card.domain)}{card.custom ? " · your card" : ""} · {progress[card.id] || "new"}</span>
+          <div className="front">{card.front}</div>
+          {flipped ? <div className="back">{card.back}</div> : <div className="sub">Tap to flip</div>}
+        </div>
+      )}
+      <div className="row" style={{ justifyContent: "center" }}>
+        <button onClick={() => { setFlipped(false); setIdx((i) => i - 1); }}>← Prev</button>
+        <button onClick={() => mark("learning")}>Still learning</button>
+        <button className="primary" onClick={() => mark("known")}>I know this ✓</button>
+        <button onClick={() => { setFlipped(false); setIdx((i) => i + 1); }}>Next →</button>
+      </div>
+      <form className="card" onSubmit={addCard}>
+        <h3>Add your own card</h3>
+        <p className="sub">Your own cards for facts you missed beat any deck.</p>
+        <label>Front (question)</label><input required value={form.front} onChange={(e) => setForm({ ...form, front: e.target.value })} />
+        <label>Back (answer)</label><textarea required rows={3} value={form.back} onChange={(e) => setForm({ ...form, back: e.target.value })} />
+        <label>Domain</label>
+        <select value={form.domain} onChange={(e) => setForm({ ...form, domain: e.target.value })}>
+          {DOMAINS.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+        </select>
+        <p><button className="primary">Add card</button></p>
+      </form>
+    </>
+  );
+}
+
+function Quiz({ state, setState }) {
+  const [answers, setAnswers] = useState({});
+  const [result, setResult] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    setBusy(true);
+    try {
+      const d = await api("submitQuiz", { answers: QUIZ.map((_, i) => answers[i] ?? -1) });
+      setResult(d.attempt);
+      setState({ ...state, quizAttempts: [d.attempt, ...state.quizAttempts] });
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } finally { setBusy(false); }
+  };
+  const weak = result ? Object.entries(result.byDomain).sort((a, b) => a[1].correct / a[1].total - b[1].correct / b[1].total)[0] : null;
+  return (
+    <>
+      {result && <div className="card">
+        <h3>Score: {result.score}/{result.total} ({Math.round((result.score / result.total) * 100)}%)</h3>
+        <div className="grid">{DOMAINS.map((d) => {
+          const s = result.byDomain[d.id] || { correct: 0, total: 0 };
+          return <div className="stat" key={d.id}><b>{s.correct}/{s.total}</b><span>{domainName(d.id)} ({d.weight}% of exam)</span></div>;
+        })}</div>
+        {weak && <p className="sub">Weakest domain: <b>{domainName(weak[0])}</b> — drill it next, and add flashcards for every miss below.</p>}
+        <button onClick={() => { setResult(null); setAnswers({}); }}>Retake quiz</button>
+      </div>}
+      {QUIZ.map((q, i) => (
+        <div className="card" key={q.id}>
+          <p><b>{i + 1}.</b> {q.q} <span className="pill">{domainName(q.domain)}</span></p>
+          {q.options.map((opt, j) => {
+            let cls = "opt";
+            if (result) { if (j === q.answer) cls += " correct"; else if (answers[i] === j) cls += " wrong"; }
+            else if (answers[i] === j) cls += " picked";
+            return <button key={j} className={cls} disabled={Boolean(result)} onClick={() => setAnswers({ ...answers, [i]: j })}>{String.fromCharCode(65 + j)}. {opt}</button>;
+          })}
+          {result && <p className="sub">{answers[i] === q.answer ? "✓ " : "✗ "}{q.why}</p>}
+        </div>
+      ))}
+      {!result && <p><button className="primary" disabled={busy || Object.keys(answers).length < QUIZ.length} onClick={submit}>
+        {Object.keys(answers).length < QUIZ.length ? `Answer all ${QUIZ.length} questions (${Object.keys(answers).length} done)` : "Submit quiz"}</button></p>}
+    </>
+  );
+}
+
+function Resources({ compact = false }) {
+  const groups = [...new Set(RESOURCES.map((r) => r.group))];
+  return (
+    <div className="card">
+      <h3>Verified free resources</h3>
+      {groups.map((g) => <div key={g}><h4>{g}</h4><ul className="tight">
+        {RESOURCES.filter((r) => r.group === g).map((r) => <li key={r.url}>
+          <a href={r.url} target="_blank" rel="noreferrer">{r.name}</a>
+          {!compact && <div className="sub">{r.note}</div>}
+        </li>)}
+      </ul></div>)}
+    </div>
+  );
+}
+
+function Cheats() {
+  return (<>
+    {CHEAT_SHEETS.map((s) => <div className="card" key={s.title}><h3>{s.title}</h3>
+      <ul className="tight">{s.lines.map((l) => <li key={l}>{l}</li>)}</ul></div>)}
+    <div className="card"><h3>Exam-day checklist</h3>
+      <ul className="tight">{EXAM_CHECKLIST.map((l) => <li key={l}>☐ {l}</li>)}</ul></div>
+  </>);
+}
+
+function History({ state }) {
+  const { user, plan, tasks, flashcardProgress, quizAttempts, events } = state;
+  const known = flashcardProgress.filter((f) => f.status === "known").length;
+  const avg = quizAttempts.length ? Math.round(quizAttempts.reduce((a, q) => a + (q.score / q.total) * 100, 0) / quizAttempts.length) : null;
+  const best = quizAttempts.length ? Math.max(...quizAttempts.map((q) => Math.round((q.score / q.total) * 100))) : null;
+  return (<>
+    <div className="card"><h3>{user.name} · {user.saaId}</h3>
+      <p className="sub">{user.email} · joined {user.createdAt.slice(0, 10)}{user.isAdmin ? " · Admin/Owner" : ""}
+      {plan ? ` · exam ${plan.examDate} · ${plan.mode} · ${plan.hoursPerDay} hrs/day` : " · no plan yet"}</p>
+      <div className="grid">
+        <div className="stat"><b>{tasks.filter((t) => t.done).length}/{tasks.length}</b><span>tasks done</span></div>
+        <div className="stat"><b>{known}</b><span>cards mastered</span></div>
+        <div className="stat"><b>{best !== null ? `${best}%` : "—"}</b><span>best quiz</span></div>
+        <div className="stat"><b>{avg !== null ? `${avg}%` : "—"}</b><span>average quiz</span></div>
+      </div></div>
+    <div className="card"><h3>Quiz history</h3>
+      {quizAttempts.length ? <table><thead><tr><th>When</th><th>Score</th><th>By domain</th></tr></thead><tbody>
+        {quizAttempts.map((q) => <tr key={q.id}><td>{q.createdAt.slice(0, 10)}</td><td>{q.score}/{q.total} ({Math.round((q.score / q.total) * 100)}%)</td>
+          <td>{DOMAINS.map((d) => `${domainName(d.id)} ${q.byDomain[d.id]?.correct ?? 0}/${q.byDomain[d.id]?.total ?? 0}`).join(" · ")}</td></tr>)}
+      </tbody></table> : <p className="sub">No quiz attempts yet.</p>}</div>
+    <div className="card"><h3>Recent activity</h3>
+      {events.length ? <table><tbody>{events.slice(0, 25).map((e) => <tr key={e.id}>
+        <td>{e.createdAt.replace("T", " ").slice(0, 16)}</td><td>{e.type.replaceAll("_", " ")}</td><td className="sub">{e.detail}</td></tr>)}</tbody></table>
+        : <p className="sub">No activity yet.</p>}</div>
+  </>);
+}
+
+function Admin() {
+  const [dash, setDash] = useState(null);
+  const [error, setError] = useState("");
+  const [open, setOpen] = useState(null);
+  const load = useCallback(async () => {
+    try { setDash((await api("admin")).dashboard); } catch (e) { setError(e.message); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  if (error) return <div className="err">{error}</div>;
+  if (!dash) return <p>Loading admin dashboard…</p>;
+  const t = dash.totals;
+  const maxSignup = Math.max(1, ...dash.signupsByDay.map((s) => s.count));
+  const toggleAdmin = async (u) => {
+    try { setDash((await api("setAdmin", { userId: u.id, isAdmin: !u.isAdmin })).dashboard); }
+    catch (e) { setError(e.message); }
+  };
+  return (<>
+    <div className="grid">
+      <div className="stat"><b>{t.users}</b><span>total users</span></div>
+      <div className="stat"><b>{t.activeToday} / {t.activeWeek}</b><span>active today / this week</span></div>
+      <div className="stat"><b>{t.plans}</b><span>study plans created</span></div>
+      <div className="stat"><b>{t.tasksDone}/{t.tasksTotal}</b><span>tasks completed</span></div>
+      <div className="stat"><b>{t.avgQuizPct !== null ? `${t.avgQuizPct}%` : "—"}</b><span>average quiz score ({t.quizAttempts} attempts)</span></div>
+    </div>
+    <div className="card"><h3>Signups — last 14 days</h3>
+      <div className="row" style={{ alignItems: "flex-end", gap: 4, height: 90 }}>
+        {dash.signupsByDay.map((s) => <div key={s.day} title={`${s.day}: ${s.count}`} style={{ flex: 1, textAlign: "center" }}>
+          <div style={{ background: "var(--accent)", height: `${(s.count / maxSignup) * 64 + 2}px`, borderRadius: 4 }} />
+          <div className="sub" style={{ fontSize: 10 }}>{s.day.slice(8)}</div></div>)}
+      </div></div>
+    <div className="card"><h3>What people do most</h3>
+      <table><tbody>{Object.entries(dash.eventsByType).sort((a, b) => b[1] - a[1]).map(([type, n]) =>
+        <tr key={type}><td>{type.replaceAll("_", " ")}</td><td>{n}</td></tr>)}</tbody></table></div>
+    <div className="card"><h3>Users</h3>
+      <table><thead><tr><th>ID</th><th>Name</th><th>Exam</th><th>Progress</th><th>Quiz</th><th>Last active</th><th></th></tr></thead>
+      <tbody>{dash.users.map((u) => <>
+        <tr key={u.id}>
+          <td>{u.saaId}{u.isAdmin ? " ★" : ""}</td><td>{u.name}<div className="sub">{u.email}</div></td>
+          <td>{u.examDate || "—"}{u.mode ? <div className="sub">{u.mode} · {u.hoursPerDay}h/day</div> : null}</td>
+          <td>{u.tasksDone}/{u.tasksTotal} tasks<div className="sub">{u.cardsKnown} cards known</div></td>
+          <td>{u.quizCount ? `${u.quizAvg}% avg · ${u.quizBest}/${QUIZ.length} best` : "—"}</td>
+          <td>{u.lastActiveAt.slice(0, 10)}</td>
+          <td><button onClick={() => setOpen(open === u.id ? null : u.id)}>{open === u.id ? "Hide" : "Detail"}</button></td>
+        </tr>
+        {open === u.id && <tr key={u.id + "-d"}><td colSpan={7}>
+          Joined {u.createdAt.slice(0, 10)} · {u.cardsSeen} cards seen · {u.quizCount} quiz attempts · role: {u.isAdmin ? "Admin" : "Learner"}{" "}
+          <button onClick={() => toggleAdmin(u)}>{u.isAdmin ? "Demote from admin" : "Promote to admin"}</button>
+        </td></tr>}
+      </>)}</tbody></table></div>
+    <div className="card"><h3>Live activity feed</h3>
+      <table><tbody>{dash.recentEvents.slice(0, 30).map((e) => <tr key={e.id}>
+        <td>{e.createdAt.replace("T", " ").slice(0, 16)}</td><td>{e.who}</td>
+        <td>{e.type.replaceAll("_", " ")}</td><td className="sub">{e.detail}</td></tr>)}</tbody></table></div>
+  </>);
+}
